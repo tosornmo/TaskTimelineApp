@@ -1,0 +1,1689 @@
+import os
+import tempfile
+import unittest
+from datetime import date, datetime, timedelta
+
+from sqlalchemy import create_engine, inspect, text
+from sqlalchemy.exc import IntegrityError
+
+
+_database_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+_database_file.close()
+os.environ["DATABASE_URL"] = "sqlite:///{}".format(_database_file.name)
+os.environ["APP_SECRET_KEY"] = "test-key-not-for-production"
+
+from fastapi.testclient import TestClient
+
+from app.database import Base, engine
+from app.main import app
+from app.migration_runner import upgrade_database
+
+
+class TaskApiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = TestClient(app)
+
+    def setUp(self):
+        Base.metadata.drop_all(bind=engine)
+        Base.metadata.create_all(bind=engine)
+
+    @classmethod
+    def tearDownClass(cls):
+        engine.dispose()
+        os.unlink(_database_file.name)
+
+    def register(self, email):
+        response = self.client.post(
+            "/api/auth/register",
+            json={
+                "email": email,
+                "password": "a-strong-password",
+                "display_name": "Test User",
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        return response.json()["access_token"]
+
+    def test_registration_login_and_private_tasks(self):
+        token = self.register("first@example.com")
+        headers = {"Authorization": "Bearer {}".format(token)}
+        task_response = self.client.post(
+            "/api/tasks",
+            headers=headers,
+            json={
+                "title": "Plan a launch",
+                "description": "First draft",
+                "start_date": "2026-01-01",
+                "due_date": "2026-01-10",
+            },
+        )
+        self.assertEqual(task_response.status_code, 201, task_response.text)
+        task_id = task_response.json()["id"]
+        self.assertEqual(
+            self.client.get("/api/tasks", headers=headers).json()[0]["title"],
+            "Plan a launch",
+        )
+        invalid_update = self.client.patch(
+            "/api/tasks/{}".format(task_id),
+            headers=headers,
+            json={"start_date": "2026-01-11"},
+        )
+        self.assertEqual(invalid_update.status_code, 422)
+
+        other_token = self.register("second@example.com")
+        other_headers = {"Authorization": "Bearer {}".format(other_token)}
+        self.assertEqual(self.client.get("/api/tasks", headers=other_headers).json(), [])
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task_id),
+                headers=other_headers,
+                json={"status": "Completed"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/auth/login",
+                json={"email": "FIRST@example.com", "password": "a-strong-password"},
+            ).status_code,
+            200,
+        )
+
+    def test_rejects_bad_dates_and_duplicate_email(self):
+        token = self.register("first@example.com")
+        headers = {"Authorization": "Bearer {}".format(token)}
+        invalid_task = self.client.post(
+            "/api/tasks",
+            headers=headers,
+            json={
+                "title": "Bad timeline",
+                "start_date": "2026-02-10",
+                "due_date": "2026-02-09",
+            },
+        )
+        self.assertEqual(invalid_task.status_code, 422)
+
+        duplicate = self.client.post(
+            "/api/auth/register",
+            json={
+                "email": "FIRST@example.com",
+                "password": "a-strong-password",
+                "display_name": "Second account",
+            },
+        )
+        self.assertEqual(duplicate.status_code, 409)
+
+    def test_requires_authentication_for_task_data(self):
+        self.assertEqual(self.client.get("/api/tasks").status_code, 401)
+
+    def test_legacy_task_database_migrates_risk_fields(self):
+        legacy_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        legacy_file.close()
+        legacy_engine = create_engine("sqlite:///{}".format(legacy_file.name))
+        try:
+            with legacy_engine.begin() as connection:
+                connection.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
+                connection.execute(text("CREATE TABLE teams (id INTEGER PRIMARY KEY)"))
+                connection.execute(
+                    text(
+                        "CREATE TABLE tasks ("
+                        "id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, "
+                        "title VARCHAR(140) NOT NULL, description TEXT NOT NULL, "
+                        "status VARCHAR(20) NOT NULL, start_date DATE NOT NULL, "
+                        "due_date DATE NOT NULL, created_at DATETIME NOT NULL, "
+                        "updated_at DATETIME NOT NULL)"
+                    )
+                )
+                connection.execute(
+                    text(
+                        "INSERT INTO tasks "
+                        "(id, user_id, title, description, status, start_date, due_date, created_at, updated_at) "
+                        "VALUES (1, 1, 'Legacy', '', 'Planned', '2026-01-01', "
+                        "'2026-01-02', '2026-01-01', '2026-01-01')"
+                    )
+                )
+            upgrade_database(legacy_engine)
+            columns = {
+                column["name"]
+                for column in inspect(legacy_engine).get_columns("tasks")
+            }
+            self.assertTrue(
+                {
+                    "task_type",
+                    "risk_category",
+                    "risk_impact",
+                    "risk_probability",
+                    "mitigation_plan",
+                    "risk_owner_id",
+                }.issubset(columns)
+            )
+            self.assertIn("audit_events", inspect(legacy_engine).get_table_names())
+            self.assertIn("departments", inspect(legacy_engine).get_table_names())
+            with legacy_engine.connect() as connection:
+                row = connection.execute(
+                    text("SELECT status, task_type, mitigation_plan FROM tasks WHERE id = 1")
+                ).one()
+            self.assertEqual(tuple(row), ("Open", "Task", ""))
+        finally:
+            legacy_engine.dispose()
+            os.unlink(legacy_file.name)
+
+    def test_dependency_rules_cycles_and_status_transitions(self):
+        headers = {
+            "Authorization": "Bearer {}".format(self.register("workflow@example.com"))
+        }
+
+        def create_task(title, status="Open", start_date="2026-05-01", due_date="2026-05-10"):
+            response = self.client.post(
+                "/api/tasks",
+                headers=headers,
+                json={
+                    "title": title,
+                    "start_date": start_date,
+                    "due_date": due_date,
+                    "status": status,
+                },
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()
+
+        prerequisite = create_task("Prerequisite")
+        dependent = create_task("Dependent")
+        relation = self.client.post(
+            "/api/tasks/{}/dependencies".format(dependent["id"]),
+            headers=headers,
+            json={
+                "depends_on_task_id": prerequisite["id"],
+                "dependency_type": "Finish-to-Start",
+            },
+        )
+        self.assertEqual(relation.status_code, 201, relation.text)
+        self.assertTrue(relation.json()["conflict"])
+        chain = self.client.get(
+            "/api/tasks/{}/dependency-chain".format(dependent["id"]),
+            headers=headers,
+        )
+        self.assertEqual(chain.status_code, 200, chain.text)
+        self.assertEqual(
+            [item["title"] for item in chain.json()["prerequisites"]],
+            ["Prerequisite"],
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(dependent["id"]),
+                headers=headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            409,
+        )
+        cycle_middle = create_task("Cycle middle")
+        self.assertEqual(
+            self.client.post(
+                "/api/tasks/{}/dependencies".format(cycle_middle["id"]),
+                headers=headers,
+                json={
+                    "depends_on_task_id": dependent["id"],
+                    "dependency_type": "Finish-to-Start",
+                },
+            ).status_code,
+            201,
+        )
+        chain = self.client.get(
+            "/api/tasks/{}/dependency-chain".format(prerequisite["id"]),
+            headers=headers,
+        )
+        self.assertEqual(
+            [item["title"] for item in chain.json()["downstream"]],
+            ["Dependent", "Cycle middle"],
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/tasks/{}/dependencies".format(prerequisite["id"]),
+                headers=headers,
+                json={
+                    "depends_on_task_id": cycle_middle["id"],
+                    "dependency_type": "Finish-to-Start",
+                },
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(prerequisite["id"]),
+                headers=headers,
+                json={"status": "Completed"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(dependent["id"]),
+                headers=headers,
+                json={"status": "Completed"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(dependent["id"]),
+                headers=headers,
+                json={"status": "Closed"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(dependent["id"]),
+                headers=headers,
+                json={"status": "Open"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.delete(
+                "/api/tasks/{}/dependencies/{}".format(dependent["id"], relation.json()["id"]),
+                headers=headers,
+            ).status_code,
+            204,
+        )
+        self.assertNotIn(
+            relation.json()["id"],
+            [
+                item["id"]
+                for item in self.client.get(
+                    "/api/tasks/{}/dependencies".format(dependent["id"]),
+                    headers=headers,
+                ).json()
+            ],
+        )
+
+        start_task = create_task("Start prerequisite")
+        start_dependent = create_task("Start dependent")
+        start_link = self.client.post(
+            "/api/tasks/{}/dependencies".format(start_dependent["id"]),
+            headers=headers,
+            json={
+                "depends_on_task_id": start_task["id"],
+                "dependency_type": "Start-to-Start",
+            },
+        )
+        self.assertEqual(start_link.status_code, 201, start_link.text)
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(start_dependent["id"]),
+                headers=headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(start_task["id"]),
+                headers=headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(start_dependent["id"]),
+                headers=headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            200,
+        )
+
+        finish_task = create_task("Finish prerequisite")
+        finish_dependent = create_task("Finish dependent")
+        finish_link = self.client.post(
+            "/api/tasks/{}/dependencies".format(finish_dependent["id"]),
+            headers=headers,
+            json={
+                "depends_on_task_id": finish_task["id"],
+                "dependency_type": "Finish-to-Finish",
+            },
+        )
+        self.assertEqual(finish_link.status_code, 201, finish_link.text)
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(finish_dependent["id"]),
+                headers=headers,
+                json={"status": "Completed"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(finish_task["id"]),
+                headers=headers,
+                json={"status": "Completed"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(finish_dependent["id"]),
+                headers=headers,
+                json={"status": "Completed"},
+            ).status_code,
+            200,
+        )
+
+        blocked_prerequisite = create_task("Blocked prerequisite")
+        blocked_task = create_task("Blocked task")
+        blocked_link = self.client.post(
+            "/api/tasks/{}/dependencies".format(blocked_task["id"]),
+            headers=headers,
+            json={
+                "depends_on_task_id": blocked_prerequisite["id"],
+                "dependency_type": "Blocked By",
+            },
+        )
+        self.assertEqual(blocked_link.status_code, 201, blocked_link.text)
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(blocked_task["id"]),
+                headers=headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(blocked_prerequisite["id"]),
+                headers=headers,
+                json={"status": "Completed"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(blocked_task["id"]),
+                headers=headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            200,
+        )
+
+        related_prerequisite = create_task("Unrelated prerequisite")
+        related_task = create_task("Related task")
+        related_link = self.client.post(
+            "/api/tasks/{}/dependencies".format(related_task["id"]),
+            headers=headers,
+            json={
+                "depends_on_task_id": related_prerequisite["id"],
+                "dependency_type": "Related To",
+            },
+        )
+        self.assertEqual(related_link.status_code, 201, related_link.text)
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(related_task["id"]),
+                headers=headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            200,
+        )
+
+        draft = create_task("Draft task", status="Draft")
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(draft["id"]),
+                headers=headers,
+                json={"status": "Closed"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(draft["id"]),
+                headers=headers,
+                json={"status": "Open"},
+            ).status_code,
+            200,
+        )
+
+        other_headers = {
+            "Authorization": "Bearer {}".format(self.register("workflow-other@example.com"))
+        }
+        foreign = self.client.post(
+            "/api/tasks",
+            headers=other_headers,
+            json={
+                "title": "Foreign task",
+                "start_date": "2026-05-01",
+                "due_date": "2026-05-10",
+            },
+        ).json()
+        self.assertEqual(
+            self.client.post(
+                "/api/tasks/{}/dependencies".format(draft["id"]),
+                headers=headers,
+                json={
+                    "depends_on_task_id": foreign["id"],
+                    "dependency_type": "Related To",
+                },
+            ).status_code,
+            404,
+        )
+
+    def test_task_metadata_comments_and_history_are_private(self):
+        token = self.register("history@example.com")
+        headers = {"Authorization": "Bearer {}".format(token)}
+        response = self.client.post(
+            "/api/tasks",
+            headers=headers,
+            json={
+                "title": "Prepare quarterly review",
+                "start_date": "2026-03-01",
+                "due_date": "2026-03-10",
+                "status": "Blocked",
+                "priority": "High",
+                "responsible_person": "Alex Morgan",
+                "category": "Operations",
+                "project": "Quarterly review",
+                "risk_level": "Medium",
+                "progress_percent": 35,
+            },
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        task = response.json()
+        self.assertEqual(task["status"], "Blocked")
+        self.assertEqual(task["responsible_person"], "Alex Morgan")
+        self.assertEqual(task["progress_percent"], 35)
+
+        updated = self.client.patch(
+            "/api/tasks/{}".format(task["id"]),
+            headers=headers,
+            json={"progress_percent": 50},
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["progress_percent"], 50)
+
+        comment = self.client.post(
+            "/api/tasks/{}/comments".format(task["id"]),
+            headers=headers,
+            json={"comment": "Waiting for a dependency."},
+        )
+        self.assertEqual(comment.status_code, 201, comment.text)
+        self.assertEqual(comment.json()["details"]["comment"], "Waiting for a dependency.")
+
+        history = self.client.get(
+            "/api/tasks/{}/history".format(task["id"]), headers=headers
+        )
+        self.assertEqual(history.status_code, 200, history.text)
+        self.assertEqual(
+            [entry["action"] for entry in history.json()],
+            ["comment", "updated", "created"],
+        )
+        self.assertEqual(history.json()[1]["details"]["after"]["progress_percent"], 50)
+
+        other_headers = {
+            "Authorization": "Bearer {}".format(self.register("other-history@example.com"))
+        }
+        self.assertEqual(
+            self.client.get(
+                "/api/tasks/{}/history".format(task["id"]), headers=other_headers
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task["id"]),
+                headers=headers,
+                json={"progress_percent": 101},
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/tasks",
+                headers=headers,
+                json={
+                    "title": "Invalid priority",
+                    "start_date": "2026-03-01",
+                    "due_date": "2026-03-02",
+                    "priority": "Urgent",
+                },
+            ).status_code,
+            422,
+        )
+
+    def test_team_reports_include_metrics_workload_and_team_scoped_tasks(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("report-admin@example.com"))
+        }
+        worker_headers = {
+            "Authorization": "Bearer {}".format(self.register("report-worker@example.com"))
+        }
+        outsider_headers = {
+            "Authorization": "Bearer {}".format(self.register("report-outsider@example.com"))
+        }
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+        admin_id = self.client.get("/api/auth/me", headers=admin_headers).json()["id"]
+        worker_id = self.client.get("/api/auth/me", headers=worker_headers).json()["id"]
+        member = self.client.post(
+            "/api/teams/{}/members".format(team["id"]),
+            headers=admin_headers,
+            json={"email": "report-worker@example.com", "role": "Standard User"},
+        )
+        self.assertEqual(member.status_code, 201, member.text)
+        empty_report = self.client.get(
+            "/api/reports?team_id={}".format(team["id"]),
+            headers=admin_headers,
+        )
+        self.assertEqual(empty_report.status_code, 200, empty_report.text)
+        self.assertEqual(empty_report.json()["summary"]["total_tasks"], 0)
+        self.assertIsNone(empty_report.json()["summary"]["on_time_completion_rate"])
+
+        yesterday = date.today() - timedelta(days=1)
+        last_week = date.today() - timedelta(days=7)
+
+        def create_task(title, due_date, risk_level=None, assignments=None):
+            payload = {
+                "title": title,
+                "start_date": last_week.isoformat(),
+                "due_date": due_date.isoformat(),
+            }
+            if risk_level:
+                payload["risk_level"] = risk_level
+            if assignments is not None:
+                payload["assignments"] = assignments
+            response = self.client.post(
+                "/api/tasks?team_id={}".format(team["id"]),
+                headers=admin_headers,
+                json=payload,
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()
+
+        overdue = create_task("Overdue task", yesterday, "High")
+        late_completion = create_task("Late completion", yesterday)
+        risk_task = create_task(
+            "Blocked high-risk task",
+            date.today() + timedelta(days=5),
+            "Critical",
+            [
+                {"user_id": admin_id, "role": "Owner"},
+                {"user_id": worker_id, "role": "Responsible"},
+            ],
+        )
+        completed = self.client.patch(
+            "/api/tasks/{}".format(late_completion["id"]),
+            headers=admin_headers,
+            json={"status": "Completed"},
+        )
+        self.assertEqual(completed.status_code, 200, completed.text)
+        reopened = self.client.patch(
+            "/api/tasks/{}".format(late_completion["id"]),
+            headers=admin_headers,
+            json={"status": "Open"},
+        )
+        self.assertEqual(reopened.status_code, 200, reopened.text)
+        started = self.client.patch(
+            "/api/tasks/{}".format(risk_task["id"]),
+            headers=admin_headers,
+            json={"status": "In Progress"},
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        blocked = self.client.patch(
+            "/api/tasks/{}".format(risk_task["id"]),
+            headers=admin_headers,
+            json={"status": "Blocked"},
+        )
+        self.assertEqual(blocked.status_code, 200, blocked.text)
+        reassigned = self.client.patch(
+            "/api/tasks/{}".format(risk_task["id"]),
+            headers=admin_headers,
+            json={
+                "assignments": [
+                    {"user_id": worker_id, "role": "Owner"},
+                    {"user_id": admin_id, "role": "Responsible"},
+                ]
+            },
+        )
+        self.assertEqual(reassigned.status_code, 200, reassigned.text)
+
+        response = self.client.get(
+            "/api/reports?team_id={}".format(team["id"]),
+            headers=admin_headers,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        report = response.json()
+        self.assertEqual(report["summary"]["total_tasks"], 3)
+        self.assertEqual(report["summary"]["open_tasks"], 3)
+        self.assertEqual(report["summary"]["overdue_tasks"], 2)
+        self.assertEqual(report["summary"]["blocked_tasks"], 1)
+        self.assertEqual(report["summary"]["reopened_tasks"], 1)
+        self.assertEqual(report["summary"]["completed_tasks"], 0)
+        self.assertEqual(report["summary"]["completed_late"], 1)
+        self.assertEqual(report["summary"]["on_time_completion_rate"], 0.0)
+        self.assertEqual(
+            {item["user_id"]: item["assigned_tasks"] for item in report["workload"]},
+            {admin_id: 3, worker_id: 1},
+        )
+        self.assertEqual(report["teams_by_task_count"][0]["task_count"], 3)
+        self.assertEqual(
+            self.client.get(
+                "/api/reports?team_id={}".format(team["id"]),
+                headers=outsider_headers,
+            ).status_code,
+            404,
+        )
+
+    def test_demo_seed_produces_consistent_workspaces_and_capacity(self):
+        from app.database import SessionLocal
+        from app.demo_seed import DemoDataExists, seed_demo_data
+
+        db = SessionLocal()
+        try:
+            summary = seed_demo_data(db, task_count=150, seed=7)
+            self.assertEqual(summary["users"], 20)
+            self.assertEqual(summary["workspaces"], 3)
+            self.assertEqual(summary["tasks"], 150)
+            with self.assertRaises(DemoDataExists):
+                seed_demo_data(db, task_count=10)
+            missing_risk = db.execute(
+                text("SELECT COUNT(*) FROM tasks WHERE risk_level IS NULL OR risk_owner_id IS NULL")
+            ).scalar()
+            self.assertEqual(missing_risk, 0)
+            future_rows = db.execute(
+                text("SELECT COUNT(*) FROM task_history WHERE created_at > :now"),
+                {"now": datetime.utcnow()},
+            ).scalar()
+            self.assertEqual(future_rows, 0)
+        finally:
+            db.close()
+
+        login = self.client.post(
+            "/api/auth/login",
+            json={"email": "ava.lindqvist@daymark.example", "password": "DemoPass123!"},
+        )
+        self.assertEqual(login.status_code, 200, login.text)
+        headers = {"Authorization": "Bearer {}".format(login.json()["access_token"])}
+        teams = self.client.get("/api/teams", headers=headers).json()
+        self.assertEqual(len(teams), 3)
+        for team in teams:
+            report = self.client.get("/api/reports?team_id={}".format(team["id"]), headers=headers)
+            self.assertEqual(report.status_code, 200, report.text)
+            capacity = self.client.get("/api/teams/{}/capacity".format(team["id"]), headers=headers)
+            self.assertEqual(capacity.status_code, 200, capacity.text)
+            self.assertTrue(any(item["remaining_effort_hours"] > 0 for item in capacity.json()))
+            departments = self.client.get("/api/teams/{}/departments".format(team["id"]), headers=headers)
+            self.assertEqual(departments.status_code, 200, departments.text)
+            self.assertEqual(len(departments.json()), 3)
+
+    def test_task_paging_scopes_summary_and_activity(self):
+        from app.database import SessionLocal
+        from app.demo_seed import seed_demo_data
+
+        db = SessionLocal()
+        try:
+            seed_demo_data(db, task_count=150, seed=11)
+        finally:
+            db.close()
+        login = self.client.post(
+            "/api/auth/login",
+            json={"email": "ava.lindqvist@daymark.example", "password": "DemoPass123!"},
+        )
+        headers = {"Authorization": "Bearer {}".format(login.json()["access_token"])}
+        ava_id = login.json()["user"]["id"]
+        team_id = self.client.get("/api/teams", headers=headers).json()[0]["id"]
+        base = "/api/tasks?team_id={}".format(team_id)
+
+        summary = self.client.get("/api/tasks/summary?team_id={}".format(team_id), headers=headers)
+        self.assertEqual(summary.status_code, 200, summary.text)
+        counts = summary.json()
+        self.assertEqual(counts["scopes"]["open"] + counts["scopes"]["done"], counts["scopes"]["all"])
+        self.assertEqual(sum(counts["buckets"].values()), counts["scopes"]["open"])
+        self.assertEqual(counts["buckets"]["overdue"], counts["scopes"]["overdue"])
+
+        full = self.client.get(base + "&scope=open", headers=headers)
+        self.assertEqual(full.headers["X-Total-Count"], str(counts["scopes"]["open"]))
+        paged_ids = []
+        for offset in range(0, counts["scopes"]["open"], 10):
+            page = self.client.get(base + "&scope=open&limit=10&offset={}".format(offset), headers=headers)
+            self.assertEqual(page.headers["X-Total-Count"], str(counts["scopes"]["open"]))
+            self.assertLessEqual(len(page.json()), 10)
+            paged_ids.extend(task["id"] for task in page.json())
+        self.assertEqual(paged_ids, [task["id"] for task in full.json()])
+
+        mine = self.client.get(base + "&mine=true&scope=all", headers=headers).json()
+        self.assertTrue(mine)
+        for task in mine:
+            self.assertTrue(any(
+                item["user_id"] == ava_id and item["role"] != "Observer" for item in task["assignments"]
+            ))
+        done = self.client.get(base + "&scope=done", headers=headers).json()
+        self.assertTrue(all(task["status"] in {"Completed", "Closed", "Cancelled"} for task in done))
+
+        window_start, window_end = date.today(), date.today() + timedelta(days=13)
+        window = self.client.get(
+            base + "&scope=all&sort=start&active_from={}&active_to={}".format(window_start, window_end),
+            headers=headers,
+        ).json()
+        self.assertTrue(window)
+        for task in window:
+            self.assertLessEqual(task["start_date"], window_end.isoformat())
+            self.assertGreaterEqual(task["due_date"], window_start.isoformat())
+
+        ranks = {"Critical": 3, "High": 2, "Medium": 1, "Low": 0}
+        by_priority = self.client.get(base + "&scope=open&sort=priority", headers=headers).json()
+        priority_ranks = [ranks[task["priority"]] for task in by_priority]
+        self.assertEqual(priority_ranks, sorted(priority_ranks, reverse=True))
+
+        self.assertEqual(self.client.get(base + "&limit=0", headers=headers).status_code, 422)
+        self.assertEqual(self.client.get(base + "&scope=later", headers=headers).status_code, 422)
+
+        single = self.client.get("/api/tasks/{}".format(full.json()[0]["id"]), headers=headers)
+        self.assertEqual(single.status_code, 200, single.text)
+        outsider = {"Authorization": "Bearer {}".format(self.register("outsider@example.com"))}
+        self.assertEqual(
+            self.client.get("/api/tasks/{}".format(full.json()[0]["id"]), headers=outsider).status_code,
+            404,
+        )
+
+        activity = self.client.get("/api/teams/{}/activity?limit=5".format(team_id), headers=headers)
+        self.assertEqual(activity.status_code, 200, activity.text)
+        self.assertEqual(len(activity.json()), 5)
+        team_task_ids = {task["id"] for task in self.client.get(base + "&scope=all", headers=headers).json()}
+        self.assertTrue(all(entry["task_id"] in team_task_ids for entry in activity.json()))
+
+    def test_team_membership_assignment_and_reader_permissions(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("team-admin@example.com"))
+        }
+        worker_headers = {
+            "Authorization": "Bearer {}".format(self.register("team-worker@example.com"))
+        }
+        reader_headers = {
+            "Authorization": "Bearer {}".format(self.register("team-reader@example.com"))
+        }
+        outsider_headers = {
+            "Authorization": "Bearer {}".format(self.register("team-outsider@example.com"))
+        }
+        admin_id = self.client.get("/api/auth/me", headers=admin_headers).json()["id"]
+        worker_id = self.client.get("/api/auth/me", headers=worker_headers).json()["id"]
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+
+        add_worker = self.client.post(
+            "/api/teams/{}/members".format(team["id"]),
+            headers=admin_headers,
+            json={"email": "team-worker@example.com", "role": "Standard User"},
+        )
+        self.assertEqual(add_worker.status_code, 201, add_worker.text)
+        add_reader = self.client.post(
+            "/api/teams/{}/members".format(team["id"]),
+            headers=admin_headers,
+            json={"email": "team-reader@example.com", "role": "Reader"},
+        )
+        self.assertEqual(add_reader.status_code, 201, add_reader.text)
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "team-worker@example.com"},
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "not-registered@example.com"},
+            ).status_code,
+            404,
+        )
+
+        task_response = self.client.post(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "title": "Shared launch task",
+                "start_date": "2026-04-01",
+                "due_date": "2026-04-10",
+                "assignments": [
+                    {"user_id": admin_id, "role": "Owner"},
+                    {"user_id": worker_id, "role": "Responsible"},
+                ],
+            },
+        )
+        self.assertEqual(task_response.status_code, 201, task_response.text)
+        task = task_response.json()
+        self.assertEqual(task["team_id"], team["id"])
+        self.assertEqual(
+            {assignment["user_id"]: assignment["role"] for assignment in task["assignments"]},
+            {admin_id: "Owner", worker_id: "Responsible"},
+        )
+        self.assertEqual(
+            len(self.client.get(
+                "/api/tasks?team_id={}".format(team["id"]), headers=worker_headers
+            ).json()),
+            1,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task["id"]),
+                headers=worker_headers,
+                json={"progress_percent": 20},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task["id"]),
+                headers=worker_headers,
+                json={"assignments": [{"user_id": worker_id, "role": "Owner"}]},
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/tasks?team_id={}".format(team["id"]), headers=reader_headers
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task["id"]),
+                headers=reader_headers,
+                json={"status": "Completed"},
+            ).status_code,
+            403,
+        )
+        promoted = self.client.patch(
+            "/api/teams/{}/members/{}".format(team["id"], self.client.get(
+                "/api/auth/me", headers=reader_headers
+            ).json()["id"]),
+            headers=admin_headers,
+            json={"role": "Manager"},
+        )
+        self.assertEqual(promoted.status_code, 200, promoted.text)
+        reassigned = self.client.patch(
+            "/api/tasks/{}".format(task["id"]),
+            headers=reader_headers,
+            json={
+                "assignments": [
+                    {"user_id": worker_id, "role": "Owner"},
+                    {"user_id": promoted.json()["user_id"], "role": "Responsible"},
+                ]
+            },
+        )
+        self.assertEqual(reassigned.status_code, 200, reassigned.text)
+        self.assertEqual(
+            self.client.patch(
+                "/api/teams/{}/members/{}".format(team["id"], admin_id),
+                headers=admin_headers,
+                json={"role": "Manager"},
+            ).status_code,
+            409,
+        )
+        team_history = self.client.get(
+            "/api/teams/{}/history".format(team["id"]), headers=admin_headers
+        )
+        self.assertEqual(team_history.status_code, 200, team_history.text)
+        self.assertIn("member_role_changed", [entry["action"] for entry in team_history.json()])
+        removal = self.client.delete(
+            "/api/teams/{}/members/{}".format(team["id"], worker_id),
+            headers=admin_headers,
+        )
+        self.assertEqual(removal.status_code, 204, removal.text)
+        remaining_task = self.client.get(
+            "/api/tasks?team_id={}".format(team["id"]), headers=admin_headers
+        ).json()[0]
+        self.assertIn(
+            {"user_id": admin_id, "email": "team-admin@example.com", "display_name": "Test User", "role": "Owner"},
+            remaining_task["assignments"],
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/teams/{}/history".format(team["id"]), headers=admin_headers
+            ).json()[0]["action"],
+            "member_removed",
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/tasks?team_id={}".format(team["id"]), headers=outsider_headers
+            ).status_code,
+            404,
+        )
+
+    def test_risk_fields_and_in_app_notifications(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("risk-admin@example.com"))
+        }
+        worker_headers = {
+            "Authorization": "Bearer {}".format(self.register("risk-worker@example.com"))
+        }
+        outsider_headers = {
+            "Authorization": "Bearer {}".format(self.register("risk-outsider@example.com"))
+        }
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+        admin_id = self.client.get("/api/auth/me", headers=admin_headers).json()["id"]
+        worker_id = self.client.get("/api/auth/me", headers=worker_headers).json()["id"]
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "risk-worker@example.com"},
+            ).status_code,
+            201,
+        )
+        task_response = self.client.post(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "title": "Launch dependency",
+                "start_date": date.today().isoformat(),
+                "due_date": (date.today() + timedelta(days=14)).isoformat(),
+                "task_type": "Issue",
+                "risk_level": "Medium",
+                "risk_category": "Dependency",
+                "risk_impact": "High",
+                "risk_probability": "Medium",
+                "mitigation_plan": "Confirm the vendor delivery date.",
+                "risk_owner_id": worker_id,
+                "assignments": [
+                    {"user_id": admin_id, "role": "Owner"},
+                    {"user_id": worker_id, "role": "Responsible"},
+                ],
+            },
+        )
+        self.assertEqual(task_response.status_code, 201, task_response.text)
+        task = task_response.json()
+        self.assertEqual(task["risk_owner"], "Test User")
+        self.assertEqual(task["risk_category"], "Dependency")
+        self.assertEqual(task["mitigation_plan"], "Confirm the vendor delivery date.")
+        initial_notifications = self.client.get(
+            "/api/notifications?team_id={}".format(team["id"]),
+            headers=worker_headers,
+        )
+        self.assertEqual(initial_notifications.status_code, 200, initial_notifications.text)
+        self.assertEqual(initial_notifications.json()[0]["event"], "task_assigned")
+        self.assertEqual(
+            self.client.patch(
+                "/api/notifications/{}/read".format(initial_notifications.json()[0]["id"]),
+                headers=worker_headers,
+            ).status_code,
+            204,
+        )
+
+        updated = self.client.patch(
+            "/api/tasks/{}".format(task["id"]),
+            headers=admin_headers,
+            json={"risk_level": "High", "status": "In Progress"},
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(
+            self.client.post(
+                "/api/tasks/{}/comments".format(task["id"]),
+                headers=admin_headers,
+                json={"comment": "Reviewed mitigation."},
+            ).status_code,
+            201,
+        )
+        reassigned = self.client.patch(
+            "/api/tasks/{}".format(task["id"]),
+            headers=admin_headers,
+            json={
+                "assignments": [
+                    {"user_id": admin_id, "role": "Owner"},
+                    {"user_id": worker_id, "role": "Contributor"},
+                ]
+            },
+        )
+        self.assertEqual(reassigned.status_code, 200, reassigned.text)
+        events = {
+            item["event"]
+            for item in self.client.get(
+                "/api/notifications?team_id={}".format(team["id"]),
+                headers=worker_headers,
+            ).json()
+        }
+        self.assertTrue(
+            {
+                "task_assigned",
+                "task_reassigned",
+                "status_changed",
+                "comment_added",
+                "risk_increased",
+            }.issubset(events)
+        )
+        notification_ids = {
+            item["id"]
+            for item in self.client.get(
+                "/api/notifications?team_id={}".format(team["id"]),
+                headers=worker_headers,
+            ).json()
+        }
+        team_settings = self.client.get(
+            "/api/teams/{}/configuration".format(team["id"]),
+            headers=admin_headers,
+        ).json()
+        team_settings["notifications"]["enabled_events"].remove("comment_added")
+        self.assertEqual(
+            self.client.put(
+                "/api/teams/{}/configuration".format(team["id"]),
+                headers=admin_headers,
+                json=team_settings,
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/tasks/{}/comments".format(task["id"]),
+                headers=admin_headers,
+                json={"comment": "This event is disabled."},
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            {
+                item["id"]
+                for item in self.client.get(
+                    "/api/notifications?team_id={}".format(team["id"]),
+                    headers=worker_headers,
+                ).json()
+            },
+            notification_ids,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task["id"]),
+                headers=admin_headers,
+                json={"risk_owner_id": self.client.get(
+                    "/api/auth/me", headers=outsider_headers
+                ).json()["id"]},
+            ).status_code,
+            422,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/notifications?team_id={}".format(team["id"]),
+                headers=outsider_headers,
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/notifications/read-all?team_id={}".format(team["id"]),
+                headers=worker_headers,
+            ).status_code,
+            204,
+        )
+        self.assertEqual(
+            self.client.delete(
+                "/api/teams/{}/members/{}".format(team["id"], worker_id),
+                headers=admin_headers,
+            ).status_code,
+            204,
+        )
+        updated_task = self.client.get(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+        ).json()[0]
+        self.assertIsNone(updated_task["risk_owner_id"])
+        self.assertIsNone(updated_task["risk_owner"])
+
+    def test_projects_effort_capacity_and_immutable_audit(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("phase1-admin@example.com"))
+        }
+        worker_headers = {
+            "Authorization": "Bearer {}".format(self.register("phase1-worker@example.com"))
+        }
+        admin = self.client.get("/api/auth/me", headers=admin_headers).json()
+        worker = self.client.get("/api/auth/me", headers=worker_headers).json()
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "phase1-worker@example.com", "role": "Standard User"},
+            ).status_code,
+            201,
+        )
+        department_response = self.client.post(
+            "/api/teams/{}/departments".format(team["id"]),
+            headers=admin_headers,
+            json={"name": "Operations"},
+        )
+        self.assertEqual(department_response.status_code, 201, department_response.text)
+        project_response = self.client.post(
+            "/api/teams/{}/projects".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "name": "Service launch",
+                "department_id": department_response.json()["id"],
+                "program": "Customer experience",
+                "risk_level": "High",
+                "risk_impact": "High",
+                "risk_probability": "Medium",
+                "mitigation_plan": "Run a staged launch.",
+                "risk_owner_id": worker["id"],
+            },
+        )
+        self.assertEqual(project_response.status_code, 201, project_response.text)
+        task_response = self.client.post(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "title": "Launch support",
+                "start_date": date.today().isoformat(),
+                "due_date": (date.today() + timedelta(days=1)).isoformat(),
+                "project_id": project_response.json()["id"],
+                "estimated_effort_hours": 10,
+                "remaining_effort_hours": 10,
+                "assignments": [
+                    {"user_id": admin["id"], "role": "Owner"},
+                    {"user_id": worker["id"], "role": "Contributor"},
+                ],
+            },
+        )
+        self.assertEqual(task_response.status_code, 201, task_response.text)
+        task = task_response.json()
+        self.assertEqual(task["project"], "Service launch")
+        self.assertEqual(task["department"], "Operations")
+        self.assertEqual(task["project_program"], "Customer experience")
+
+        logged_effort = self.client.post(
+            "/api/tasks/{}/effort".format(task["id"]),
+            headers=worker_headers,
+            json={"hours": 2.5, "note": "Prepared the rollout checklist."},
+        )
+        self.assertEqual(logged_effort.status_code, 201, logged_effort.text)
+        refreshed_task = self.client.get(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=worker_headers,
+        ).json()[0]
+        self.assertEqual(refreshed_task["remaining_effort_hours"], 7.5)
+        self.assertEqual(refreshed_task["actual_effort_hours"], 2.5)
+
+        capacity_response = self.client.put(
+            "/api/teams/{}/members/{}/capacity".format(team["id"], worker["id"]),
+            headers=admin_headers,
+            json={"weekly_capacity_hours": 6},
+        )
+        self.assertEqual(capacity_response.status_code, 200, capacity_response.text)
+        self.assertEqual(capacity_response.json()["weekly_capacity_hours"], 6)
+        self.assertAlmostEqual(
+            capacity_response.json()["capacity_utilization_percent"], 62.5
+        )
+
+        filtered = self.client.get(
+            "/api/tasks",
+            params={
+                "team_id": team["id"],
+                "project_id": project_response.json()["id"],
+                "department_id": department_response.json()["id"],
+            },
+            headers=worker_headers,
+        )
+        self.assertEqual([item["id"] for item in filtered.json()], [task["id"]])
+        report = self.client.get(
+            "/api/reports?team_id={}".format(team["id"]),
+            headers=admin_headers,
+        )
+        self.assertEqual(report.status_code, 200, report.text)
+        self.assertEqual(report.json()["project_risks"][0]["project"], "Service launch")
+        self.assertTrue(
+            next(
+                item for item in report.json()["workload"]
+                if item["user_id"] == worker["id"]
+            )["capacity_utilization_percent"]
+        )
+
+        audit = self.client.get(
+            "/api/teams/{}/audit".format(team["id"]),
+            headers=admin_headers,
+        )
+        self.assertEqual(audit.status_code, 200, audit.text)
+        self.assertIn("effort_logged", {entry["event_type"] for entry in audit.json()})
+        audit_id = audit.json()[0]["id"]
+        with self.assertRaises(IntegrityError):
+            with engine.begin() as connection:
+                connection.execute(
+                    text("DELETE FROM audit_events WHERE id = :audit_id"),
+                    {"audit_id": audit_id},
+                )
+        self.assertEqual(
+            self.client.get(
+                "/api/teams/{}/audit".format(team["id"]),
+                headers=admin_headers,
+            ).status_code,
+            200,
+        )
+
+    def test_manager_approval_required_to_close_task(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("approval-admin@example.com"))
+        }
+        worker_headers = {
+            "Authorization": "Bearer {}".format(self.register("approval-worker@example.com"))
+        }
+        admin_id = self.client.get("/api/auth/me", headers=admin_headers).json()["id"]
+        worker_id = self.client.get("/api/auth/me", headers=worker_headers).json()["id"]
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "approval-worker@example.com", "role": "Standard User"},
+            ).status_code,
+            201,
+        )
+        task_response = self.client.post(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "title": "Review delivery",
+                "start_date": date.today().isoformat(),
+                "due_date": (date.today() + timedelta(days=2)).isoformat(),
+                "assignments": [
+                    {"user_id": admin_id, "role": "Owner"},
+                    {"user_id": worker_id, "role": "Contributor"},
+                ],
+            },
+        )
+        self.assertEqual(task_response.status_code, 201, task_response.text)
+        task_id = task_response.json()["id"]
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task_id),
+                headers=worker_headers,
+                json={"status": "Completed"},
+            ).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task_id),
+                headers=admin_headers,
+                json={"status": "Closed"},
+            ).status_code,
+            409,
+        )
+        approval = self.client.post(
+            "/api/tasks/{}/closure-approvals".format(task_id),
+            headers=worker_headers,
+            json={"request_note": "Ready for review."},
+        )
+        self.assertEqual(approval.status_code, 201, approval.text)
+        self.assertEqual(approval.json()["status"], "Pending")
+        self.assertEqual(
+            self.client.post(
+                "/api/tasks/{}/closure-approvals/{}".format(
+                    task_id, approval.json()["id"]
+                ),
+                headers=worker_headers,
+                json={"approved": True},
+            ).status_code,
+            403,
+        )
+        decision = self.client.post(
+            "/api/tasks/{}/closure-approvals/{}".format(
+                task_id, approval.json()["id"]
+            ),
+            headers=admin_headers,
+            json={"approved": True, "decision_note": "Verified."},
+        )
+        self.assertEqual(decision.status_code, 200, decision.text)
+        self.assertEqual(decision.json()["status"], "Approved")
+        final_task = self.client.get(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+        ).json()[0]
+        self.assertEqual(final_task["status"], "Closed")
+
+    def test_scheduled_reminders_are_idempotent_and_queue_external_delivery(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("reminder-admin@example.com"))
+        }
+        worker_headers = {
+            "Authorization": "Bearer {}".format(self.register("reminder-worker@example.com"))
+        }
+        admin_id = self.client.get("/api/auth/me", headers=admin_headers).json()["id"]
+        worker_id = self.client.get("/api/auth/me", headers=worker_headers).json()["id"]
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "reminder-worker@example.com", "role": "Standard User"},
+            ).status_code,
+            201,
+        )
+        configuration = self.client.get(
+            "/api/teams/{}/configuration".format(team["id"]),
+            headers=admin_headers,
+        ).json()
+        configuration["notifications"]["channels"] = ["in_app", "email", "teams"]
+        self.assertEqual(
+            self.client.put(
+                "/api/teams/{}/configuration".format(team["id"]),
+                headers=admin_headers,
+                json=configuration,
+            ).status_code,
+            200,
+        )
+        task = self.client.post(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "title": "Due tomorrow",
+                "start_date": date.today().isoformat(),
+                "due_date": (date.today() + timedelta(days=1)).isoformat(),
+                "assignments": [
+                    {"user_id": admin_id, "role": "Owner"},
+                    {"user_id": worker_id, "role": "Contributor"},
+                ],
+            },
+        )
+        self.assertEqual(task.status_code, 201, task.text)
+        from app.scheduler import queue_due_date_notifications
+
+        self.assertEqual(queue_due_date_notifications(), 1)
+        self.assertEqual(queue_due_date_notifications(), 1)
+        worker_notifications = self.client.get(
+            "/api/notifications?team_id={}".format(team["id"]),
+            headers=worker_headers,
+        ).json()
+        self.assertEqual(
+            sum(item["event"] == "task_due_soon" for item in worker_notifications),
+            1,
+        )
+        deliveries = self.client.get(
+            "/api/teams/{}/notification-health".format(team["id"]),
+            headers=admin_headers,
+        )
+        self.assertEqual(deliveries.status_code, 200, deliveries.text)
+        self.assertGreater(deliveries.json()["pending_deliveries"], 0)
+        self.assertFalse(deliveries.json()["email_configured"])
+        self.assertFalse(deliveries.json()["teams_configured"])
+
+    def test_server_search_filters_and_user_saved_views(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("search-admin@example.com"))
+        }
+        member_headers = {
+            "Authorization": "Bearer {}".format(self.register("search-member@example.com"))
+        }
+        outsider_headers = {
+            "Authorization": "Bearer {}".format(self.register("search-outsider@example.com"))
+        }
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+        admin_id = self.client.get("/api/auth/me", headers=admin_headers).json()["id"]
+        department = self.client.post(
+            "/api/teams/{}/departments".format(team["id"]),
+            headers=admin_headers,
+            json={"name": "Delivery"},
+        )
+        self.assertEqual(department.status_code, 201, department.text)
+        project = self.client.post(
+            "/api/teams/{}/projects".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "name": "Atlas",
+                "department_id": department.json()["id"],
+                "program": "Customer launch",
+            },
+        )
+        self.assertEqual(project.status_code, 201, project.text)
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "search-member@example.com"},
+            ).status_code,
+            201,
+        )
+
+        def create_search_task(
+            title,
+            description,
+            priority,
+            risk_level,
+            project_name,
+            project_id=None,
+            department_id=None,
+        ):
+            response = self.client.post(
+                "/api/tasks?team_id={}".format(team["id"]),
+                headers=admin_headers,
+                json={
+                    "title": title,
+                    "description": description,
+                    "start_date": date.today().isoformat(),
+                    "due_date": (date.today() + timedelta(days=5)).isoformat(),
+                    "priority": priority,
+                    "risk_level": risk_level,
+                    "project": project_name,
+                    "project_id": project_id,
+                    "department_id": department_id,
+                },
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()
+
+        create_search_task(
+            "Vendor review",
+            "Check atlas shipment",
+            "High",
+            "Critical",
+            "Atlas",
+            project.json()["id"],
+            department.json()["id"],
+        )
+        create_search_task("Write roadmap", "Plan the release", "Low", "Low", "Northstar")
+        overdue_task = self.client.post(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "title": "Overdue audit",
+                "start_date": (date.today() - timedelta(days=4)).isoformat(),
+                "due_date": (date.today() - timedelta(days=1)).isoformat(),
+            },
+        )
+        self.assertEqual(overdue_task.status_code, 201, overdue_task.text)
+        overdue_search = self.client.get(
+            "/api/tasks",
+            params={"team_id": team["id"], "status": "Overdue"},
+            headers=admin_headers,
+        )
+        self.assertEqual(
+            [task["title"] for task in overdue_search.json()],
+            ["Overdue audit"],
+        )
+        search = self.client.get(
+            "/api/tasks",
+            params={
+                "team_id": team["id"],
+                "q": "atlas shipment",
+                "priority": "High",
+                "risk_level": "Critical",
+                "owner_id": admin_id,
+                "project": "Atlas",
+            },
+            headers=admin_headers,
+        )
+        self.assertEqual(search.status_code, 200, search.text)
+        self.assertEqual([task["title"] for task in search.json()], ["Vendor review"])
+        structured_search = self.client.get(
+            "/api/tasks",
+            params={
+                "team_id": team["id"],
+                "project_id": str(project.json()["id"]),
+                "department_id": str(department.json()["id"]),
+            },
+            headers=admin_headers,
+        )
+        self.assertEqual(structured_search.status_code, 200, structured_search.text)
+        self.assertEqual(
+            [task["title"] for task in structured_search.json()],
+            ["Vendor review"],
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/tasks",
+                params={
+                    "team_id": team["id"],
+                    "q": "%shipment",
+                },
+                headers=admin_headers,
+            ).json(),
+            [],
+        )
+        assigned_search = self.client.get(
+            "/api/tasks",
+            params={"team_id": team["id"], "q": "Test User"},
+            headers=admin_headers,
+        )
+        self.assertEqual(assigned_search.status_code, 200, assigned_search.text)
+        self.assertEqual(len(assigned_search.json()), 3)
+        invalid_range = self.client.get(
+            "/api/tasks",
+            params={
+                "team_id": team["id"],
+                "due_from": (date.today() + timedelta(days=10)).isoformat(),
+                "due_to": date.today().isoformat(),
+            },
+            headers=admin_headers,
+        )
+        self.assertEqual(invalid_range.status_code, 422)
+
+        saved = self.client.post(
+            "/api/teams/{}/saved-filters".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "name": "Critical Atlas",
+                "filters": {
+                    "risk_level": "Critical",
+                    "project": "Atlas",
+                    "project_id": project.json()["id"],
+                    "department_id": department.json()["id"],
+                },
+            },
+        )
+        self.assertEqual(saved.status_code, 201, saved.text)
+        self.assertEqual(
+            self.client.get(
+                "/api/teams/{}/saved-filters".format(team["id"]),
+                headers=admin_headers,
+            ).json()[0]["filters"],
+            {
+                "department_id": str(department.json()["id"]),
+                "project": "Atlas",
+                "project_id": str(project.json()["id"]),
+                "risk_level": "Critical",
+            },
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/teams/{}/saved-filters".format(team["id"]),
+                headers=member_headers,
+            ).json(),
+            [],
+        )
+        self.assertEqual(
+            self.client.delete(
+                "/api/teams/{}/saved-filters/{}".format(team["id"], saved.json()["id"]),
+                headers=member_headers,
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                "/api/teams/{}/saved-filters".format(team["id"]),
+                headers=outsider_headers,
+            ).status_code,
+            404,
+        )
+
+    def test_admin_configuration_controls_lookups_and_workflow(self):
+        admin_headers = {
+            "Authorization": "Bearer {}".format(self.register("config-admin@example.com"))
+        }
+        member_headers = {
+            "Authorization": "Bearer {}".format(self.register("config-member@example.com"))
+        }
+        team = self.client.get("/api/teams", headers=admin_headers).json()[0]
+        self.assertEqual(
+            self.client.post(
+                "/api/teams/{}/members".format(team["id"]),
+                headers=admin_headers,
+                json={"email": "config-member@example.com", "role": "Standard User"},
+            ).status_code,
+            201,
+        )
+        configuration = self.client.get(
+            "/api/teams/{}/configuration".format(team["id"]),
+            headers=admin_headers,
+        )
+        self.assertEqual(configuration.status_code, 200, configuration.text)
+        settings = configuration.json()
+        settings["lookups"]["statuses"].append("Review")
+        settings["status_transitions"]["Open"].remove("In Progress")
+        settings["status_transitions"]["Open"].append("Review")
+        settings["status_transitions"]["Review"] = ["Completed"]
+        settings["require_complete_progress"] = True
+        updated_settings = self.client.put(
+            "/api/teams/{}/configuration".format(team["id"]),
+            headers=admin_headers,
+            json=settings,
+        )
+        self.assertEqual(updated_settings.status_code, 200, updated_settings.text)
+        self.assertEqual(
+            self.client.put(
+                "/api/teams/{}/configuration".format(team["id"]),
+                headers=member_headers,
+                json=settings,
+            ).status_code,
+            403,
+        )
+
+        task = self.client.post(
+            "/api/tasks?team_id={}".format(team["id"]),
+            headers=admin_headers,
+            json={
+                "title": "Configured workflow",
+                "start_date": date.today().isoformat(),
+                "due_date": (date.today() + timedelta(days=5)).isoformat(),
+            },
+        )
+        self.assertEqual(task.status_code, 201, task.text)
+        task_id = task.json()["id"]
+        self.assertNotIn("In Progress", task.json()["allowed_statuses"])
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task_id),
+                headers=admin_headers,
+                json={"status": "In Progress"},
+            ).status_code,
+            409,
+        )
+        review = self.client.patch(
+            "/api/tasks/{}".format(task_id),
+            headers=admin_headers,
+            json={"status": "Review"},
+        )
+        self.assertEqual(review.status_code, 200, review.text)
+        self.assertEqual(review.json()["allowed_statuses"], ["Review", "Completed"])
+        self.assertEqual(
+            self.client.patch(
+                "/api/tasks/{}".format(task_id),
+                headers=admin_headers,
+                json={"status": "Completed"},
+            ).status_code,
+            409,
+        )
+        completed = self.client.patch(
+            "/api/tasks/{}".format(task_id),
+            headers=admin_headers,
+            json={"status": "Completed", "progress_percent": 100},
+        )
+        self.assertEqual(completed.status_code, 200, completed.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
