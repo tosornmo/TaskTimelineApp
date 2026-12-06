@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n api,web,worker -c blue,green,yellow \"python3 -m uvicorn app.main:app --app-dir backend --reload\" \"vite --host 127.0.0.1\" \"python3 backend/run_scheduler.py\"",
+    "dev": "concurrently -k -n api,web,worker -c blue,green,yellow \"python -m uvicorn app.main:app --app-dir backend --reload\" \"vite --host 127.0.0.1\" \"python backend/run_scheduler.py\"",
     "build": "vite build",
     "test": "node --test frontend/tests/*.test.js",
     "preview": "vite preview --host 127.0.0.1"
