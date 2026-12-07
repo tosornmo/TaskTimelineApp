@@ -117,6 +117,37 @@ class TaskApiTests(unittest.TestCase):
     def test_requires_authentication_for_task_data(self):
         self.assertEqual(self.client.get("/api/tasks").status_code, 401)
 
+    def test_exact_status_filter_distinguishes_custom_overdue_status(self):
+        headers = {"Authorization": "Bearer {}".format(self.register("board@example.com"))}
+        team_id = self.client.get("/api/teams", headers=headers).json()[0]["id"]
+        url = "/api/teams/{}/configuration".format(team_id)
+        settings = self.client.get(url, headers=headers).json()
+        settings["lookups"]["statuses"].append("Overdue")
+        settings["status_transitions"]["Overdue"] = []
+        response = self.client.put(url, headers=headers, json=settings)
+        self.assertEqual(response.status_code, 200, response.text)
+
+        for title, status, due_date in (
+            ("Actual overdue status", "Overdue", "2099-01-01"),
+            ("Past due open task", "Open", "2000-01-02"),
+        ):
+            response = self.client.post(
+                "/api/tasks?team_id={}".format(team_id),
+                headers=headers,
+                json={"title": title, "status": status, "start_date": "2000-01-01", "due_date": due_date},
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+
+        base = "/api/tasks?team_id={}&status=Overdue".format(team_id)
+        self.assertEqual(
+            [task["title"] for task in self.client.get(base, headers=headers).json()],
+            ["Past due open task"],
+        )
+        self.assertEqual(
+            [task["title"] for task in self.client.get(base + "&exact_status=true", headers=headers).json()],
+            ["Actual overdue status"],
+        )
+
     def test_legacy_task_database_migrates_risk_fields(self):
         legacy_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         legacy_file.close()

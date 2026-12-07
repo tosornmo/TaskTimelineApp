@@ -22,8 +22,9 @@ All factories below come from `../support/objects.js` when imported by a test in
 | Factory | Useful objects |
 | --- | --- |
 | `auth(page)` | `inpEmail`, `inpPassword`, `inpName`, `btnSignIn`, `btnRegister`, `btnCreateAccount`, `btnLoginMode`, `msgError` |
-| `shell(page)` | `selWorkspace`, `btnWorkspace`, `lnkOverview`, `lnkTasks`, `lnkTimeline`, `lnkReports`, `btnProjects`, `btnCapacity`, `btnConfig`, `btnAudit`, `btnSignOut`, `btnNewTask`, `btnNotifications`, `msgError` |
+| `shell(page)` | `selWorkspace`, `btnWorkspace`, `lnkOverview`, `lnkTasks`, `lnkBoard`, `lnkTimeline`, `lnkReports`, `btnProjects`, `btnCapacity`, `btnConfig`, `btnAudit`, `btnSignOut`, `btnNewTask`, `btnNotifications`, `msgError` |
 | `overview(page)` | `sec`, `secSummary` |
+| `board(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `secColumn(status)`, `cardTask(title)`, `selStatus(title)`, `msgError`, `msgStatus` |
 | `tasks(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `btnFilters`, `dlgFilters`, `filter(label)`, `btnFilterDone`, `selSort`, `selSavedView`, `btnSaveView`, `inpViewName`, `btnSave`, `btnDeleteView`, `tabScope(name)`, `rowTask(title)`, `msgError` |
 | `taskRow(row, title)` | `row`, `btnOpen`, `btnDelete`, `btnComplete`, `btnReopen`, `txtStatus`, `txtPriority` |
 | `taskDialog(page, mode)` | `dlg`, `field(label)`, `inpTitle`, `inpDetails`, `inpStart`, `inpDue`, `selStatus`, `selPriority`, `inpResponsible`, `inpCategory`, `selProject`, `selDepartment`, `inpProgram`, `inpEstimate`, `inpRemaining`, `selType`, `selRisk`, `selRiskCategory`, `selImpact`, `selProbability`, `selRiskOwner`, `inpMitigation`, `inpProgress`, `chkAssignee(name)`, `selAssigneeRole(name)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |

@@ -124,6 +124,26 @@ h1, h2, h3, p { margin-top: 0; }
 .text-button { display: inline-flex; align-items: center; gap: 7px; padding: 5px 0; border: 0; color: #568067; background: transparent; font-size: 10px; font-weight: 600; }
 .text-button:hover { color: #2d5f43; }
 .timeline-card, .task-list-card { overflow: hidden; background: #fff; border: 1px solid #eceeeb; border-radius: 9px; box-shadow: 0 2px 6px #303f320a; }
+.board-help { margin: 0 0 12px; color: #828b83; font-size: 11px; }
+.board-announcement { margin: 0; color: #35775c; font-size: 11px; }
+.board-announcement:not(:empty) { margin-bottom: 12px; }
+.board-columns { display: flex; align-items: stretch; gap: 12px; overflow-x: auto; padding: 2px 2px 14px; }
+.board-column { flex: 0 0 245px; min-width: 0; min-height: 180px; padding: 11px; border: 1px solid #e8ece8; border-radius: 9px; background: #f0f3f0; transition: border-color .15s, background .15s; }
+.board-drop-target { border-color: #83b194; background: #e7f2e9; }
+.board-column-heading { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; }
+.board-column-heading h2 { flex: 1; margin: 0; color: #46534a; font-size: 12px; font-weight: 700; }
+.board-cards { display: flex; flex-direction: column; gap: 9px; }
+.board-card { display: flex; flex-direction: column; gap: 9px; padding: 12px; border: 1px solid #e4e9e4; border-radius: 8px; background: #fff; box-shadow: 0 2px 6px #303f320a; }
+.board-card[draggable="true"] { cursor: grab; }
+.board-card-title { padding: 0; border: 0; background: transparent; color: #39483e; text-align: left; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.board-card-title:hover { color: var(--green); }
+.board-project { color: #89928a; font-size: 10px; }
+.board-card-meta { display: flex; align-items: center; gap: 8px; }
+.board-card-meta .owner-avatar { margin-left: auto; }
+.board-move { display: flex; flex-direction: column; gap: 4px; color: #8b948c; font-size: 10px; }
+.board-move select { width: 100%; padding: 6px; border: 1px solid #e4e9e4; border-radius: 6px; background: #fff; color: #4a584d; font-size: 11px; }
+.board-move select:disabled { color: #89928a; background: #f6f7f6; }
+.board-empty { margin: 8px 0; color: #99a19a; font-size: 11px; }
 .timeline-key { display: flex; flex-wrap: wrap; gap: 12px; color: #8b928c; font-size: 10px; }
 .timeline-key span { display: flex; align-items: center; gap: 5px; }
 .key-dot { width: 8px; height: 8px; display: inline-block; border-radius: 2px; }

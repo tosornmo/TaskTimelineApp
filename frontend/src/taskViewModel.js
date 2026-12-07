@@ -190,6 +190,17 @@ export function taskOwner(task) {
   return owner?.display_name || task.responsible_person || "";
 }
 
+export function canEditTask(task, userId, teamRole) {
+  if (!teamRole || teamRole === "Reader") return false;
+  return ["Administrator", "Manager"].includes(teamRole)
+    || task.created_by === userId
+    || task.assignments.some((assignment) => assignment.user_id === userId);
+}
+
+export function canMoveTask(task, targetStatus, canEdit) {
+  return canEdit && targetStatus !== task.status && task.allowed_statuses.includes(targetStatus);
+}
+
 export function activeFilterCount(filters, keys) {
   return keys.filter((key) => filters[key] !== "" && filters[key] !== undefined && filters[key] !== null).length;
 }

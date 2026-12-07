@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { api } from "../src/api.js";
+
+function browser(t, values = {}) {
+  const saved = new Map(Object.entries(values));
+  const storage = {
+    getItem: (key) => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, String(value)),
+    removeItem: (key) => saved.delete(key),
+  };
+  const window = new EventTarget();
+  for (const [name, value] of Object.entries({ localStorage: storage, window })) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete globalThis[name];
+    });
+  }
+  return { storage, window };
+}
+
+function jsonResponse(data, options = {}) {
+  return new Response(JSON.stringify(data), {
+    ...options,
+    headers: { "Content-Type": "application/json", ...options.headers },
+  });
+}
+
+test("task page sends scoped filters and bearer token and reads the total count", async (t) => {
+  browser(t, { "daymark-token": "test-token" });
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    jsonResponse([{ id: 8 }], { headers: { "X-Total-Count": "41" } }));
+  const result = await api.taskPage(4, {
+    status: "Overdue", exact_status: true, q: "R&D + planning", offset: 0,
+    empty: "", disabled: false, missing: undefined, none: null,
+  });
+  assert.deepEqual(result, { items: [{ id: 8 }], total: 41 });
+  const [path, options] = fetch.mock.calls[0].arguments;
+  const url = new URL(path, "http://localhost");
+  assert.equal(url.pathname, "/api/tasks");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    team_id: "4", status: "Overdue", exact_status: "true", q: "R&D + planning", offset: "0",
+  });
+  assert.equal(options.headers.Authorization, "Bearer test-token");
+});
+
+test("task page uses the returned item count when the total header is absent", async (t) => {
+  browser(t);
+  t.mock.method(globalThis, "fetch", async () => jsonResponse([{ id: 1 }, { id: 2 }]));
+  assert.deepEqual(await api.taskPage(1), { items: [{ id: 1 }, { id: 2 }], total: 2 });
+});
+
+test("login posts credentials without adding an authorization header", async (t) => {
+  browser(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => jsonResponse({ access_token: "new-token" }));
+  assert.deepEqual(await api.login({ email: "test@example.com", password: "example" }), { access_token: "new-token" });
+  const [path, options] = fetch.mock.calls[0].arguments;
+  assert.equal(path, "/api/auth/login");
+  assert.equal(options.method, "POST");
+  assert.equal(options.headers.Authorization, undefined);
+  assert.deepEqual(JSON.parse(options.body), { email: "test@example.com", password: "example" });
+});
+
+test("status updates send only the requested change and surface workflow errors", async (t) => {
+  const { storage } = browser(t, { "daymark-token": "test-token" });
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    jsonResponse({ detail: "Request closure approval before closing this task." }, { status: 409 }));
+  await assert.rejects(api.updateTask(7, { status: "Closed" }), /Request closure approval/);
+  const [path, options] = fetch.mock.calls[0].arguments;
+  assert.equal(path, "/api/tasks/7");
+  assert.equal(options.method, "PATCH");
+  assert.deepEqual(JSON.parse(options.body), { status: "Closed" });
+  assert.equal(storage.getItem("daymark-token"), "test-token");
+});
+
+test("unauthorized responses clear the session and notify the app", async (t) => {
+  const { storage, window } = browser(t, { "daymark-token": "expired", "daymark-user": "{}" });
+  let notifications = 0;
+  window.addEventListener("daymark:unauthorized", () => { notifications += 1; });
+  t.mock.method(globalThis, "fetch", async () => jsonResponse({ detail: "Session expired" }, { status: 401 }));
+  await assert.rejects(api.me(), /Session expired/);
+  assert.equal(storage.getItem("daymark-token"), null);
+  assert.equal(storage.getItem("daymark-user"), null);
+  assert.equal(notifications, 1);
+});
+
+test("non-JSON errors have a useful message and network errors propagate", async (t) => {
+  browser(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response("server error", { status: 500 }));
+  await assert.rejects(api.teams(), /Something went wrong/);
+  fetch.mock.mockImplementation(async () => { throw new Error("Network unavailable"); });
+  await assert.rejects(api.teams(), /Network unavailable/);
+});
+
+test("deleting a task handles an empty 204 response", async (t) => {
+  browser(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 204 }));
+  assert.equal(await api.deleteTask(42), null);
+  assert.equal(fetch.mock.calls[0].arguments[0], "/api/tasks/42");
+  assert.equal(fetch.mock.calls[0].arguments[1].method, "DELETE");
+});

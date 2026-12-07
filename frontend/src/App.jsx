@@ -15,6 +15,7 @@ import {
   Download,
   Link2,
   LayoutGrid,
+  Columns3,
   ListFilter,
   LoaderCircle,
   LogOut,
@@ -38,6 +39,8 @@ import {
   TASK_SORTS,
   TIMELINE_RANGES,
   barPlacement,
+  canEditTask as userCanEditTask,
+  canMoveTask,
   daysBetween,
   dueBuckets,
   formatDay,
@@ -1564,6 +1567,136 @@ function TasksView({ teamId, initialParams, members, projects, departments, conf
   );
 }
 
+function BoardColumn({ teamId, status, mine, query, refreshKey, dragged, busy, onDrag, onMove, onEdit, canEditTask }) {
+  const { items, total, loading, error, loadMore } = usePagedTasks(
+    teamId,
+    { status, exact_status: "true", scope: "all", mine: mine ? "true" : "", q: query, sort: "due" },
+    20,
+    true,
+    refreshKey,
+  );
+  const canDrop = dragged && !busy && canMoveTask(dragged, status, canEditTask(dragged));
+  return (
+    <section
+      className={`board-column${canDrop ? " board-drop-target" : ""}`}
+      aria-label={`${status} column`}
+      onDragOver={(event) => {
+        if (canDrop) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+        }
+      }}
+      onDrop={(event) => {
+        if (!canDrop) return;
+        event.preventDefault();
+        onMove(dragged, status);
+        onDrag(null);
+      }}
+    >
+      <header className="board-column-heading">
+        <h2>{status}</h2><span className="group-count">{loading && !items.length ? "…" : total}</span>
+      </header>
+      <div className="board-cards">
+        {items.map((task) => {
+          const canEdit = canEditTask(task);
+          const canMove = task.allowed_statuses.some((next) => canMoveTask(task, next, canEdit));
+          const due = relativeDue(task, todayString);
+          return (
+            <article
+              key={task.id}
+              className="board-card"
+              draggable={canMove && !busy}
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", String(task.id));
+                onDrag(task);
+              }}
+              onDragEnd={() => onDrag(null)}
+            >
+              <button type="button" className="board-card-title" onClick={() => onEdit(task)}>{task.title}</button>
+              {task.project && <span className="board-project">{task.project}</span>}
+              <div className="board-card-meta">
+                <span className={`priority-badge priority-${task.priority.toLowerCase()}`}>{task.priority}</span>
+                <span className={`task-due due-${due.tone}`}>{due.label}</span>
+                <OwnerAvatar task={task} />
+              </div>
+              <label className="board-move">
+                <span>Move to</span>
+                <select
+                  aria-label={`Move ${task.title} to status`}
+                  value={task.status}
+                  disabled={!canMove || busy}
+                  onChange={(event) => onMove(task, event.target.value)}
+                >
+                  {task.allowed_statuses.map((next) => <option key={next} value={next}>{next}</option>)}
+                </select>
+              </label>
+            </article>
+          );
+        })}
+        {error && <p className="search-error" role="alert">{error}</p>}
+        {loading && !items.length && <div className="group-loading"><LoaderCircle className="spin" size={15} /> Loading…</div>}
+        {!loading && !error && !items.length && <p className="board-empty">No tasks</p>}
+        {items.length < total && (
+          <button type="button" className="show-more" onClick={() => loadMore()} disabled={loading}>
+            {loading ? "Loading..." : `Show more · ${total - items.length} remaining`}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function BoardView({ teamId, configuration, refreshKey, onEdit, canEditTask, onMove }) {
+  const [mine, setMine] = useState(false);
+  const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const [dragged, setDragged] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  async function moveTask(task, status) {
+    if (busy || !canMoveTask(task, status, canEditTask(task))) return;
+    setBusy(true);
+    setError("");
+    setMessage("");
+    try {
+      await onMove(task, status);
+      setMessage(`${task.title} moved to ${status}.`);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="board-view">
+      <div className="tasks-toolbar">
+        <div className="segmented" role="group" aria-label="Whose tasks">
+          <button type="button" className={mine ? "active" : ""} onClick={() => setMine(true)}>My tasks</button>
+          <button type="button" className={!mine ? "active" : ""} onClick={() => setMine(false)}>Everyone</button>
+        </div>
+        <label className="search-field tasks-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, people, project…" aria-label="Search board tasks" /></label>
+      </div>
+      <p className="board-help">Drag a card or use its status menu to move it. Available moves follow the workspace workflow.</p>
+      {error && <p className="search-error" role="alert">{error}</p>}
+      <p className="board-announcement" role="status">{message}</p>
+      <div className="board-columns" aria-label="Task board">
+        {configuration.lookups.statuses.map((status) => (
+          <BoardColumn key={JSON.stringify([status, mine, debouncedQuery, refreshKey])} teamId={teamId} status={status} mine={mine} query={debouncedQuery} refreshKey={refreshKey} dragged={dragged} busy={busy} onDrag={setDragged} onMove={moveTask} onEdit={onEdit} canEditTask={canEditTask} />
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function TimelineView({ teamId, refreshKey, onEdit }) {
   const [mine, setMine] = useState(() => readStoredJson("daymark-timeline-mine", true));
   const [range, setRange] = useState(() => readStoredJson("daymark-timeline-range", "4w"));
@@ -2474,6 +2607,7 @@ function NotificationCenter({ notifications, open, onToggle, onMarkRead, onMarkA
 const VIEWS = {
   overview: { label: "Overview", icon: LayoutGrid },
   tasks: { label: "Tasks", icon: CheckCircle2 },
+  board: { label: "Board", icon: Columns3 },
   timeline: { label: "Timeline", icon: CalendarDays },
   reports: { label: "Reports", icon: Download },
 };
@@ -2687,6 +2821,13 @@ function Dashboard({ user, onSignOut }) {
     }
   }
 
+  async function moveBoardTask(task, status) {
+    await api.updateTask(task.id, { status });
+    refreshTasks();
+    await refreshReport(currentTeam.id);
+    await refreshNotifications(currentTeam.id);
+  }
+
   async function deleteTask(task) {
     if (!window.confirm(`Delete "${task.title}"? This can't be undone.`)) return;
     try {
@@ -2819,10 +2960,7 @@ function Dashboard({ user, onSignOut }) {
   }
 
   function canEditTask(task) {
-    if (!currentTeam || currentTeam.role === "Reader") return false;
-    return ["Administrator", "Manager"].includes(currentTeam.role)
-      || task.created_by === user.id
-      || task.assignments.some((assignment) => assignment.user_id === user.id);
+    return userCanEditTask(task, user.id, currentTeam?.role);
   }
 
   function canToggleTask(task) {
@@ -2945,6 +3083,9 @@ function Dashboard({ user, onSignOut }) {
           )}
           {currentTeam && route.view === "timeline" && (
             <TimelineView key={currentTeam.id} teamId={currentTeam.id} refreshKey={refreshKey} onEdit={setModalTask} />
+          )}
+          {currentTeam && route.view === "board" && (
+            <BoardView key={currentTeam.id} teamId={currentTeam.id} configuration={configuration} refreshKey={refreshKey} onEdit={setModalTask} canEditTask={canEditTask} onMove={moveBoardTask} />
           )}
           {route.view === "reports" && (
             <ReportsPanel report={report} loading={reportLoading} error={reportError} canManageCapacity={["Administrator", "Manager"].includes(currentTeam?.role)} onManageCapacity={() => setCapacityModalOpen(true)} />

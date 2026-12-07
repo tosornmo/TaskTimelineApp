@@ -26,6 +26,7 @@ export function shell(page) {
     btnWorkspace: page.getByRole("button", { name: "Manage workspace" }),
     lnkOverview: nav.getByRole("link", { name: "Overview" }),
     lnkTasks: nav.getByRole("link", { name: "Tasks" }),
+    lnkBoard: nav.getByRole("link", { name: "Board" }),
     lnkTimeline: nav.getByRole("link", { name: "Timeline" }),
     lnkReports: nav.getByRole("link", { name: "Reports" }),
     btnProjects: nav.getByRole("button", { name: "Projects" }),
@@ -141,6 +142,23 @@ export function overview(page) {
   return {
     secSummary: page.getByRole("region", { name: "Task summary" }),
     sec: page.locator(".page-overview"),
+  };
+}
+
+export function board(page) {
+  const grpWhose = page.getByRole("group", { name: "Whose tasks" });
+  return {
+    grpWhose,
+    btnMine: grpWhose.getByRole("button", { name: "My tasks" }),
+    btnEveryone: grpWhose.getByRole("button", { name: "Everyone" }),
+    inpSearch: page.getByLabel("Search board tasks"),
+    secColumn: (status) => page.getByRole("region", { name: `${status} column`, exact: true }),
+    cardTask: (title) => page.locator(".board-card").filter({
+      has: page.getByRole("button", { name: title, exact: true }),
+    }),
+    selStatus: (title) => page.getByLabel(`Move ${title} to status`, { exact: true }),
+    msgError: page.locator(".board-view").getByRole("alert"),
+    msgStatus: page.locator(".board-view").getByRole("status"),
   };
 }
 

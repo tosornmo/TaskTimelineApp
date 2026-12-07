@@ -29,3 +29,20 @@ test("rejects Excel exports without columns", async () => {
     /without columns/,
   );
 });
+
+test("exports wide sheets with safe text, blank values, and rendered cells", async () => {
+  const columns = Array.from({ length: 28 }, (_, index) => ({ key: `c${index}`, label: `Column ${index + 1}` }));
+  columns[27].render = (value) => `Rendered: ${value}`;
+  const archive = await createExcelWorkbookArchive(columns, [{
+    c0: '  "A" & B\u0001',
+    c25: 0,
+    c26: null,
+    c27: "ready",
+  }]);
+  const worksheet = strFromU8(unzipSync(archive)["xl/worksheets/sheet1.xml"]);
+  assert.match(worksheet, /<autoFilter ref="A1:AB2"\/>/);
+  assert.match(worksheet, /<c r="A2" t="inlineStr"><is><t xml:space="preserve">  &quot;A&quot; &amp; B<\/t>/);
+  assert.match(worksheet, /<c r="Z2"><v>0<\/v><\/c>/);
+  assert.match(worksheet, /<c r="AA2" t="inlineStr"><is><t xml:space="preserve"><\/t>/);
+  assert.match(worksheet, /<c r="AB2" t="inlineStr"><is><t xml:space="preserve">Rendered: ready<\/t>/);
+});

@@ -1942,6 +1942,7 @@ def build_task_query(
     team_id=None,
     q=None,
     status=None,
+    exact_status=False,
     priority=None,
     owner_id=None,
     responsible_person=None,
@@ -1979,7 +1980,7 @@ def build_task_query(
         require_team_membership(db, team_id, user.id)
         allowed_team_ids = {team_id}
     query = db.query(models.Task).filter(models.Task.team_id.in_(allowed_team_ids))
-    if status == "Overdue":
+    if status == "Overdue" and not exact_status:
         query = query.filter(task_scope_condition("overdue"))
     elif status:
         query = query.filter(models.Task.status == status)
@@ -2094,6 +2095,7 @@ def task_filter_params(
     team_id: Optional[int] = None,
     q: Optional[str] = None,
     status: Optional[str] = None,
+    exact_status: bool = False,
     priority: Optional[str] = None,
     owner_id: Optional[int] = None,
     responsible_person: Optional[str] = None,
@@ -2113,6 +2115,7 @@ def task_filter_params(
         "team_id": team_id,
         "q": q,
         "status": status,
+        "exact_status": exact_status,
         "priority": priority,
         "owner_id": owner_id,
         "responsible_person": responsible_person,

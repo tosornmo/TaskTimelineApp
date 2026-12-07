@@ -144,6 +144,10 @@ Open http://127.0.0.1:5173 and create an account, or sign in as a demo user. Pre
 
 The database schema is created and migrated automatically when the API starts.
 
+### Task board
+
+Select **Board** in the sidebar for a Kanban view of the current workspace. Columns follow the workspace's configured statuses, including completed and cancelled tasks. Search or switch between **Everyone** and **My tasks**; use **Show more** to load additional cards in a column. Open a card to edit its details, or move it by dragging or using its **Move to** menu. Moves are subject to the same permissions, workflow, dependency and approval rules as the task editor; the board displays any errors returned by the API.
+
 ### Run the parts separately
 
 Use one terminal per process, each with the virtual environment activated:
@@ -200,6 +204,8 @@ There are three test suites, and one command runs them all and gathers the resul
 | Frontend unit tests | unit | `frontend/tests/` | `npm test` |
 | Backend API tests | integration | `backend/tests/` | `npm run test:api` (venv active) |
 | UI end-to-end tests | e2e | `e2e/tests/` | `npm run test:e2e` |
+
+For a quick development check, run `npm test`. The frontend unit suite needs no running server or browser; it tests task and board rules, timeline calculations, exports, and the API client with mocked requests. Run one file with `node --test frontend/tests/api.test.js`.
 
 ### One-time setup
 
