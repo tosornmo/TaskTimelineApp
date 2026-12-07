@@ -17,7 +17,7 @@ All commands below are run from the repository root.
 
 | Tool | Version | Notes |
 | --- | --- | --- |
-| Python | 3.9 or newer (tested on 3.9 and 3.13) | Must include `pip` and `venv` |
+| Python | 3.9-3.13 (tested on 3.9 and 3.13) | Must include `pip` and `venv` |
 | Node.js | 20.19+ or 22.12+ | Includes `npm`; Vite 8 requires these versions |
 | Git | any recent | To clone the repository |
 | PostgreSQL | 14+ (optional) | Only if you don't want SQLite. `pg_dump`/`pg_restore` must be on `PATH` for backups |
@@ -35,7 +35,7 @@ All commands below are run from the repository root.
    Check the versions:
 
    ```bash
-   python3 --version
+   python3.12 --version
    node --version
    ```
 
@@ -49,7 +49,7 @@ All commands below are run from the repository root.
 3. **Create a Python virtual environment and install the backend packages:**
 
    ```bash
-   python3 -m venv .venv
+   python3.12 -m venv .venv
    source .venv/bin/activate
    python -m pip install --upgrade pip
    pip install -r backend/requirements-dev.txt
@@ -63,7 +63,7 @@ All commands below are run from the repository root.
 
 5. **Optional: load demo data** (see [Demo data](#demo-data)).
 
-Run `source .venv/bin/activate` in every new terminal before starting the app or running backend commands.
+The project scripts automatically prefer `.venv` when it exists; activate it manually only when running Python commands directly.
 
 ---
 
@@ -98,7 +98,7 @@ Use **PowerShell** (Windows Terminal is recommended).
 3. **Create a Python virtual environment and install the backend packages:**
 
    ```powershell
-   python -m venv .venv
+   py -3.12 -m venv .venv
    .\.venv\Scripts\Activate.ps1
    python -m pip install --upgrade pip
    pip install -r backend\requirements-dev.txt
@@ -255,6 +255,8 @@ The browser tests sign in as Ava and follow one task through its whole lifecycle
 
 Each step is checked in the UI and against the REST API.
 
+For reusable screen objects, naming conventions, and a step-by-step example of a new flow, see the [E2E object repository and guide](e2e/README.md).
+
 The tests start their own servers and never touch your development database:
 
 - An API on port 8100 (`e2e/start_api.py`), using a fresh SQLite database in `e2e/.data/` loaded with the standard demo data
@@ -325,7 +327,7 @@ Both work with SQLite and PostgreSQL; PostgreSQL needs `pg_dump`/`pg_restore` on
 
 | Problem | Fix |
 | --- | --- |
-| `npm run dev` says `python` is not found | Activate the virtual environment first |
+| Python was not found | Install Python 3.9-3.13 and make `python3` available, or create the project `.venv` as shown above |
 | `ModuleNotFoundError: fastapi` | The virtual environment isn't active, or you need to run `pip install -r backend/requirements.txt` |
 | Vite complains about the Node version | Upgrade Node.js to 20.19+ or 22.12+ |
 | Port 8000 or 5173 already in use | Stop the old process: `lsof -i :8000` on macOS, `netstat -ano \| findstr :8000` then `taskkill /PID <pid>` on Windows |

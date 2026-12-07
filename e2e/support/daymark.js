@@ -1,6 +1,9 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import * as allure from "allure-js-commons";
+import { shell, taskDialog, taskRow, tasks } from "./objects.js";
+
+export { field } from "./objects.js";
 
 export const AUTH_FILE = "e2e/.auth/ava.json";
 export const DEMO_ADMIN = { email: "ava.lindqvist@daymark.example", password: "DemoPass123!", name: "Ava Lindqvist" };
@@ -34,16 +37,6 @@ export function daymarkApi(request) {
   };
 }
 
-/** Form controls are wrapped by their <label>, so match the label by its leading text. */
-export function field(scope, labelText) {
-  const escaped = labelText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return scope
-    .locator("label")
-    .filter({ hasText: new RegExp(`^\\s*${escaped}`) })
-    .locator("input, select, textarea")
-    .first();
-}
-
 export function isoDate(daysFromToday) {
   const date = new Date();
   date.setDate(date.getDate() + daysFromToday);
@@ -52,23 +45,24 @@ export function isoDate(daysFromToday) {
 
 export async function openTasksPage(page) {
   await page.goto("/#tasks");
-  await expect(page.getByLabel("Select workspace").locator("option:checked")).toHaveText(WORKSPACE);
-  await expect(page.getByLabel("Search tasks")).toBeVisible();
+  await expect(shell(page).selWorkspace.locator("option:checked")).toHaveText(WORKSPACE);
+  await expect(tasks(page).inpSearch).toBeVisible();
 }
 
 /** Searches across everyone in the workspace and returns the matching task row. */
 export async function findTaskRow(page, title) {
-  await page.getByRole("group", { name: "Whose tasks" }).getByRole("button", { name: "Everyone" }).click();
-  await page.getByLabel("Search tasks").fill(title);
-  return page.locator("article.task-row").filter({ has: page.getByRole("button", { name: title, exact: false }) });
+  const obj = tasks(page);
+  await obj.btnEveryone.click();
+  await obj.inpSearch.fill(title);
+  return obj.rowTask(title);
 }
 
 export async function openTask(page, title) {
   return test.step("Find and open the task", async () => {
     const row = await findTaskRow(page, title);
     await expect(row).toHaveCount(1);
-    await row.locator("button.task-main").click();
-    const dialog = page.getByRole("dialog", { name: "Edit task" });
+    await taskRow(row, title).btnOpen.click();
+    const dialog = taskDialog(page).dlg;
     await expect(dialog).toBeVisible();
     return { row, dialog };
   });

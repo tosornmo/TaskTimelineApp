@@ -5,12 +5,12 @@ import {
   WORKSPACE,
   attachScreenshot,
   daymarkApi,
-  field,
   findTaskRow,
   isoDate,
   openTask,
   openTasksPage,
 } from "../support/daymark.js";
+import { shell, taskDialog, taskRow } from "../support/objects.js";
 
 // The five tests follow one task through its lifecycle, so they share state and run in order.
 test.describe.configure({ mode: "serial" });
@@ -51,42 +51,43 @@ test.describe("Task lifecycle", () => {
     await allure.description("Creates a task in the seeded Northwind workspace, fills in the details and assigns existing demo users.");
     const api = daymarkApi(request);
 
-    const dialog = page.getByRole("dialog", { name: "A new focus" });
+    const form = taskDialog(page, "new");
+    const { dlg: dialog } = form;
     await test.step("Open the new task form", async () => {
-      await page.getByRole("button", { name: "New task" }).first().click();
+      await shell(page).btnNewTask.click();
       await expect(dialog).toBeVisible();
     });
 
     await test.step("Fill in task information", async () => {
-      await field(dialog, "What are you working on?").fill(TASK.title);
-      await field(dialog, "A few details").fill(TASK.description);
-      await field(dialog, "Due date").fill(TASK.dueDate);
-      await field(dialog, "Priority").selectOption(TASK.priority);
-      await field(dialog, "Responsible person").fill(TASK.responsiblePerson);
-      await field(dialog, "Category").fill(TASK.category);
-      await field(dialog, "Project").selectOption({ label: TASK.project });
-      await expect(field(dialog, "Department").locator("option:checked")).toHaveText(TASK.department);
-      await field(dialog, "Risk level").selectOption(TASK.riskLevel);
+      await form.inpTitle.fill(TASK.title);
+      await form.inpDetails.fill(TASK.description);
+      await form.inpDue.fill(TASK.dueDate);
+      await form.selPriority.selectOption(TASK.priority);
+      await form.inpResponsible.fill(TASK.responsiblePerson);
+      await form.inpCategory.fill(TASK.category);
+      await form.selProject.selectOption({ label: TASK.project });
+      await expect(form.selDepartment.locator("option:checked")).toHaveText(TASK.department);
+      await form.selRisk.selectOption(TASK.riskLevel);
     });
 
     await test.step("Assign responsible users from the demo data", async () => {
       for (const assignee of TASK.assignees) {
-        await dialog.getByRole("checkbox", { name: assignee.name, exact: true }).check();
-        await dialog.getByLabel(`${assignee.name} task role`).selectOption(assignee.role);
+        await form.chkAssignee(assignee.name).check();
+        await form.selAssigneeRole(assignee.name).selectOption(assignee.role);
       }
       await attachScreenshot(page, "Filled-in task form");
     });
 
     await test.step("Save the task", async () => {
-      await dialog.getByRole("button", { name: "Add to my work" }).click();
+      await form.btnSave.click();
       await expect(dialog).toBeHidden();
     });
 
     await test.step("The task appears in the task list", async () => {
       const row = await findTaskRow(page, TASK.title);
       await expect(row).toHaveCount(1);
-      await expect(row.locator(".task-status")).toHaveText("Open");
-      await expect(row.locator(".priority-badge")).toHaveText(TASK.priority);
+      await expect(taskRow(row, TASK.title).txtStatus).toHaveText("Open");
+      await expect(taskRow(row, TASK.title).txtPriority).toHaveText(TASK.priority);
       await expect(row).toContainText(TASK.project);
       await attachScreenshot(page, "Task in list");
     });
@@ -117,23 +118,24 @@ test.describe("Task lifecycle", () => {
     await allure.severity("critical");
     const api = daymarkApi(request);
     const { row, dialog } = await openTask(page, TASK.title);
+    const form = taskDialog(page);
 
     await test.step("Move the task from Open to In Progress", async () => {
-      await expect(field(dialog, "Status")).toHaveValue("Open");
-      await field(dialog, "Status").selectOption("In Progress");
-      await dialog.getByRole("button", { name: "Save changes" }).click();
+      await expect(form.selStatus).toHaveValue("Open");
+      await form.selStatus.selectOption("In Progress");
+      await form.btnSave.click();
       await expect(dialog).toBeHidden();
     });
 
     await test.step("The list shows the new status", async () => {
-      await expect(row.locator(".task-status")).toHaveText("In Progress");
+      await expect(taskRow(row, TASK.title).txtStatus).toHaveText("In Progress");
       await attachScreenshot(page, "Status in list");
     });
 
     await test.step("The change is recorded in the task activity", async () => {
-      const { dialog: reopened } = await openTask(page, TASK.title);
-      await expect(field(reopened, "Status")).toHaveValue("In Progress");
-      await expect(reopened.getByRole("region", { name: "Task activity" })).toContainText(/updated [^\n]*status/);
+      await openTask(page, TASK.title);
+      await expect(taskDialog(page).selStatus).toHaveValue("In Progress");
+      await expect(taskDialog(page).secActivity).toContainText(/updated [^\n]*status/);
       await attachScreenshot(page, "Status change in activity");
     });
 
@@ -148,18 +150,19 @@ test.describe("Task lifecycle", () => {
     await allure.severity("normal");
     const api = daymarkApi(request);
     const { dialog } = await openTask(page, TASK.title);
+    const form = taskDialog(page);
 
     await test.step("Set estimated and remaining effort", async () => {
-      await field(dialog, "Estimated effort (hours)").fill("8");
-      await field(dialog, "Remaining effort (hours)").fill("6");
-      await dialog.getByRole("button", { name: "Save changes" }).click();
+      await form.inpEstimate.fill("8");
+      await form.inpRemaining.fill("6");
+      await form.btnSave.click();
       await expect(dialog).toBeHidden();
     });
 
     await test.step("The effort summary shows the planned workload", async () => {
-      const { dialog: reopened } = await openTask(page, TASK.title);
-      await expect(reopened.getByRole("region", { name: "Effort tracking" })).toContainText("Estimated 8 h · Remaining 6 h · Logged 0 h");
-      await expect(field(reopened, "Estimated effort (hours)")).toHaveValue("8");
+      await openTask(page, TASK.title);
+      await expect(form.secEffort).toContainText("Estimated 8 h · Remaining 6 h · Logged 0 h");
+      await expect(form.inpEstimate).toHaveValue("8");
       await attachScreenshot(page, "Planned workload");
     });
 
@@ -174,34 +177,35 @@ test.describe("Task lifecycle", () => {
     await allure.story("Log time spent");
     await allure.severity("normal");
     const api = daymarkApi(request);
-    const { dialog } = await openTask(page, TASK.title);
-    const effort = dialog.getByRole("region", { name: "Effort tracking" });
+    await openTask(page, TASK.title);
+    const form = taskDialog(page);
+    const effort = form.secEffort;
 
     const logEffort = async (hours, note) => {
-      await effort.getByLabel("Hours worked").fill(hours);
-      await effort.getByLabel("Work note").fill(note);
-      await effort.getByRole("button", { name: "Log effort" }).click();
+      await form.inpHours.fill(hours);
+      await form.inpWorkNote.fill(note);
+      await form.btnLogEffort.click();
     };
 
     await test.step("Log 1.5 hours", async () => {
       await logEffort("1.5", "Drafted the rollout checklist");
       await expect(effort).toContainText("Remaining 4.5 h · Logged 1.5 h");
-      await expect(effort.locator(".effort-entry")).toHaveCount(1);
+      await expect(form.rowEffort).toHaveCount(1);
     });
 
     await test.step("Log another 2 hours", async () => {
       await logEffort("2", "Reviewed the checklist with Noah");
       await expect(effort).toContainText("Remaining 2.5 h · Logged 3.5 h");
-      await expect(effort.locator(".effort-entry")).toHaveCount(2);
-      await expect(effort.locator(".effort-entry").first()).toContainText(/2 h · Ava Lindqvist/);
+      await expect(form.rowEffort).toHaveCount(2);
+      await expect(form.rowEffort.first()).toContainText(/2 h · Ava Lindqvist/);
       await attachScreenshot(page, "Logged time");
     });
 
     await test.step("Time spent is kept after reopening", async () => {
-      await dialog.getByRole("button", { name: "Close dialog" }).click();
-      const { dialog: reopened } = await openTask(page, TASK.title);
-      await expect(reopened.getByRole("region", { name: "Effort tracking" })).toContainText("Estimated 8 h · Remaining 2.5 h · Logged 3.5 h");
-      await expect(field(reopened, "Remaining effort (hours)")).toHaveValue("2.5");
+      await form.btnClose.click();
+      await openTask(page, TASK.title);
+      await expect(form.secEffort).toContainText("Estimated 8 h · Remaining 2.5 h · Logged 3.5 h");
+      await expect(form.inpRemaining).toHaveValue("2.5");
     });
 
     await test.step("The backend totals the logged hours", async () => {
@@ -225,7 +229,7 @@ test.describe("Task lifecycle", () => {
         expect(confirm.type()).toBe("confirm");
         await confirm.accept();
       });
-      await row.getByRole("button", { name: `Delete ${TASK.title}` }).click();
+      await taskRow(row, TASK.title).btnDelete.click();
     });
 
     await test.step("The task is gone from the list", async () => {

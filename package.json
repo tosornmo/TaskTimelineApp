@@ -4,13 +4,13 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "concurrently -k -n api,web,worker -c blue,green,yellow \"python -m uvicorn app.main:app --app-dir backend --reload\" \"vite --host 127.0.0.1\" \"python backend/run_scheduler.py\"",
+    "dev": "concurrently -k -n api,web,worker -c blue,green,yellow \"node scripts/python.mjs -m uvicorn app.main:app --app-dir backend --reload\" \"vite --host 127.0.0.1\" \"node scripts/python.mjs backend/run_scheduler.py\"",
     "build": "vite build",
     "test": "node --test frontend/tests/*.test.js",
     "preview": "vite preview --host 127.0.0.1",
     "test:e2e": "playwright test",
     "allure:open": "allure open allure-report",
-    "test:api": "python -m pytest",
+    "test:api": "node scripts/python.mjs -m pytest",
     "test:all": "node scripts/run-all-tests.mjs"
   },
   "dependencies": {

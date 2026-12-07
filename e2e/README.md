@@ -1,0 +1,84 @@
+# E2E test objects and flows
+
+The object repository in [`support/objects.js`](./support/objects.js) provides Playwright **locators**, grouped by screen or dialog. A factory takes a Playwright `page` (or, for `taskRow`, a row locator) and returns locators. Locators are lazy: create them before the element appears and use Playwright assertions to wait for it. They do not click or change data until the test calls an action.
+
+## Naming standard
+
+Use a short type prefix followed by descriptive `camelCase`: `btnSave`, `inpTitle`, `selWorkspace`. Factory names describe the screen, e.g. `tasks(page)`. Parameterized locators are functions, e.g. `task.chkAssignee("Noah Berg")`.
+
+| Prefix | Meaning | Example |
+| --- | --- | --- |
+| `btn`, `lnk` | Button, link | `btnNewTask`, `lnkReports` |
+| `inp`, `sel`, `chk` | Input or textarea, select, checkbox | `inpTitle`, `selStatus`, `chkCompleted` |
+| `dlg`, `sec`, `grp` | Dialog, section, group | `dlg`, `secEffort`, `grpRange` |
+| `row`, `tab`, `txt`, `msg` | Repeated row, tab, text, message | `rowTask(title)`, `tabScope("All")`, `txtStatus`, `msgError` |
+
+Prefer role and label locators, scoped to the relevant dialog or section. CSS classes are used where the app exposes no unique accessible name (for example task rows). When adding a control, add a named locator to its existing factory, use it in a real test, and update this inventory. Do not copy selectors into individual tests. `field(label)` handles controls wrapped by labels with extra text; it picks the first input, select, or textarea under the matching label. Use a more specific locator if a label contains multiple controls.
+
+## Object inventory
+
+All factories below come from `../support/objects.js` when imported by a test in `e2e/tests/`. Dialog and conditional controls exist only while open, and some controls require an appropriate role or task state.
+
+| Factory | Useful objects |
+| --- | --- |
+| `auth(page)` | `inpEmail`, `inpPassword`, `inpName`, `btnSignIn`, `btnRegister`, `btnCreateAccount`, `btnLoginMode`, `msgError` |
+| `shell(page)` | `selWorkspace`, `btnWorkspace`, `lnkOverview`, `lnkTasks`, `lnkTimeline`, `lnkReports`, `btnProjects`, `btnCapacity`, `btnConfig`, `btnAudit`, `btnSignOut`, `btnNewTask`, `btnNotifications`, `msgError` |
+| `overview(page)` | `sec`, `secSummary` |
+| `tasks(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `btnFilters`, `dlgFilters`, `filter(label)`, `btnFilterDone`, `selSort`, `selSavedView`, `btnSaveView`, `inpViewName`, `btnSave`, `btnDeleteView`, `tabScope(name)`, `rowTask(title)`, `msgError` |
+| `taskRow(row, title)` | `row`, `btnOpen`, `btnDelete`, `btnComplete`, `btnReopen`, `txtStatus`, `txtPriority` |
+| `taskDialog(page, mode)` | `dlg`, `field(label)`, `inpTitle`, `inpDetails`, `inpStart`, `inpDue`, `selStatus`, `selPriority`, `inpResponsible`, `inpCategory`, `selProject`, `selDepartment`, `inpProgram`, `inpEstimate`, `inpRemaining`, `selType`, `selRisk`, `selRiskCategory`, `selImpact`, `selProbability`, `selRiskOwner`, `inpMitigation`, `inpProgress`, `chkAssignee(name)`, `selAssigneeRole(name)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |
+| `taskDialog` (existing task) | `secEffort`, `inpHours`, `inpWorkNote`, `btnLogEffort`, `rowEffort`, `secActivity`, `inpComment`, `btnComment`, `secDependencies`, `inpDependencySearch`, `selDependencyTask`, `selRelationship`, `btnAddDependency`, `btnRemoveDependency(title)`, `secApproval`, `inpApprovalNote`, `btnRequestClosure`, `rowApproval` |
+| `timeline(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `grpRange`, `btnRange(name)`, `btnPrevious`, `btnToday`, `btnNext`, `chkCompleted`, `btnProject(name)` |
+| `reports(page)` | `sec`, `btnReport(name)`, `btnExcel`, `btnCsv`, `btnPrint`, `msgError` |
+| `workspaceDialog(page, name)` | `dlg`, `btnClose`, `inpMember`, `selRole`, `btnAddMember`, `selMemberRole(name)`, `btnRemoveMember(name)`, `inpWorkspace`, `btnCreate`, `msgError` |
+| `projectsDialog(page)` | `dlg`, `btnClose`, `inpDepartment`, `btnAddDepartment`, `inpDepartmentName(name)`, `btnDeleteDepartment(name)`, `selProject`, `field(label)` (project form), `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
+| `capacityDialog(page)` | `dlg`, `btnClose`, `rowMember(name)`, `inpHours(row)`, `btnSave(row)`, `msgError` |
+| `configDialog(page)` | `dlg`, `field(label)`, `chk(label)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |
+| `auditDialog(page)` | `dlg`, `btnClose`, `rowEvent` |
+| `notifications(page)` | `sec`, `btnMarkAll`, `btnNotification(text)`, `msgError` |
+
+`taskDialog(page, "new")` targets the creation dialog; omit the mode or use `"edit"` for an existing task. The edit-only sections are not present when creating a task. `taskRow` receives the locator returned by `tasks(page).rowTask(title)`, not a page. Report names include `Overview`, `Task status`, `Completion`, `Resource utilization`, `Risk`, and `SLA`.
+
+## Create a simple test flow
+
+1. Follow the [setup instructions](../README.md#6-test), including `npx playwright install chromium`.
+2. Add a `*.spec.js` file under `e2e/tests/`. The `chromium` project automatically runs the `setup` project first, which signs in as the seeded demo administrator and selects Northwind. Its browser context starts with that stored session.
+3. Use factories for locators, `test.step` for meaningful actions, and `expect` for observable outcomes. This read-only example searches for a unique non-existent task:
+
+   ```js
+   import { expect, test } from "@playwright/test";
+   import * as allure from "allure-js-commons";
+   import { shell, tasks } from "../support/objects.js";
+
+   test("search for a missing task", async ({ page }) => {
+     await allure.epic("UI end-to-end");
+     await allure.feature("Task search");
+     await allure.layer("e2e");
+     const app = shell(page);
+     const list = tasks(page);
+     const title = `Missing task ${Date.now()}`;
+
+     await test.step("Open all workspace tasks", async () => {
+       await page.goto("/#tasks");
+       await expect(app.selWorkspace.locator("option:checked")).toHaveText("Northwind Operations");
+       await list.btnEveryone.click();
+       await list.tabScope("All").click();
+     });
+     await test.step("Search and verify the result", async () => {
+       await list.inpSearch.fill(title);
+       await expect(list.rowTask(title)).toHaveCount(0);
+       await expect(page.getByText("Nothing matches just yet.")).toBeVisible();
+     });
+   });
+   ```
+
+4. Run `npm run test:e2e -- e2e/tests/your-flow.spec.js` (optionally add `--headed`). Run `npm run test:all` to include all layers and generate the Allure report, then `npm run allure:open`.
+
+See [`tests/task-lifecycle.spec.js`](./tests/task-lifecycle.spec.js) for a create/update/delete flow with UI and API assertions, and [`tests/object-repository.spec.js`](./tests/object-repository.spec.js) for examples across screens. Shared helpers in [`support/daymark.js`](./support/daymark.js) provide `openTasksPage`, `findTaskRow`, `openTask`, `daymarkApi`, `isoDate`, and `attachScreenshot`.
+
+## Data, isolation, and troubleshooting
+
+- Playwright starts its own API and frontend on ports 8100 and 5190 by default; the API seeds a fresh SQLite database in `e2e/.data/` for each run. It does not use the development database. The test run shares that database between tests, while each test gets a fresh browser context based on the saved login. Use unique names and clean up records you create; do not rely on another test's changes. The existing lifecycle suite is deliberately serial because its five tests share one task.
+- Use `E2E_API_PORT` and `E2E_WEB_PORT` if those ports are occupied, and `E2E_PYTHON` to select another Python executable. The API client helper uses the saved demo session and the Playwright request fixture.
+- Use assertions such as `toBeVisible`, `toHaveText`, and `toHaveCount` instead of fixed sleeps. Avoid relying on seeded task counts or dates, which can vary with the run date. Task lists default to **My tasks**; use `btnEveryone` when searching the entire workspace.
+- The setup state in `e2e/.auth/` contains a token and must not be committed. Use demo accounts only; never put real credentials in tests. Failed browser runs retain traces, screenshots, and video in `test-results/`; the Playwright HTML report is available with `npx playwright show-report`.

@@ -1,0 +1,252 @@
+// Locator names use a short type prefix followed by a descriptive camelCase name.
+export function field(scope, labelText) {
+  const escaped = labelText.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return scope.locator("label")
+    .filter({ hasText: new RegExp(`^\\s*${escaped}`) })
+    .locator("input, select, textarea").first();
+}
+
+export function auth(page) {
+  return {
+    inpEmail: page.getByLabel("Email address"),
+    inpPassword: page.getByLabel("Password"),
+    inpName: page.getByLabel("Your name"),
+    btnSignIn: page.locator(".auth-form").getByRole("button", { name: "Sign in" }),
+    btnRegister: page.getByRole("button", { name: "Create an account" }),
+    btnCreateAccount: page.getByRole("button", { name: "Create account", exact: true }),
+    btnLoginMode: page.locator(".auth-switch").getByRole("button", { name: "Sign in" }),
+    msgError: page.locator(".auth-form").getByRole("alert"),
+  };
+}
+
+export function shell(page) {
+  const nav = page.locator(".side-nav");
+  return {
+    selWorkspace: page.getByLabel("Select workspace"),
+    btnWorkspace: page.getByRole("button", { name: "Manage workspace" }),
+    lnkOverview: nav.getByRole("link", { name: "Overview" }),
+    lnkTasks: nav.getByRole("link", { name: "Tasks" }),
+    lnkTimeline: nav.getByRole("link", { name: "Timeline" }),
+    lnkReports: nav.getByRole("link", { name: "Reports" }),
+    btnProjects: nav.getByRole("button", { name: "Projects" }),
+    btnCapacity: nav.getByRole("button", { name: "Capacity" }),
+    btnConfig: nav.getByRole("button", { name: "Configuration" }),
+    btnAudit: nav.getByRole("button", { name: "Audit trail" }),
+    btnSignOut: page.locator(".profile-button"),
+    btnNewTask: page.getByRole("button", { name: "New task" }),
+    btnNotifications: page.getByRole("button", { name: /^Notifications(?:, \d+ unread)?$/ }),
+    msgError: page.locator(".app-error"),
+  };
+}
+
+export function tasks(page) {
+  const grpWhose = page.getByRole("group", { name: "Whose tasks" });
+  const dlgFilters = page.getByRole("dialog", { name: "Task filters" });
+  return {
+    grpWhose,
+    btnMine: grpWhose.getByRole("button", { name: "My tasks" }),
+    btnEveryone: grpWhose.getByRole("button", { name: "Everyone" }),
+    inpSearch: page.getByLabel("Search tasks", { exact: true }),
+    btnFilters: page.getByRole("button", { name: /^Filters/ }),
+    dlgFilters,
+    filter: (label) => field(dlgFilters, label),
+    btnFilterDone: dlgFilters.getByRole("button", { name: "Done" }),
+    selSort: page.getByLabel("Sort tasks"),
+    selSavedView: page.getByLabel("Saved views"),
+    btnSaveView: page.getByRole("button", { name: "Save current view" }),
+    inpViewName: page.getByLabel("Saved view name"),
+    btnSave: page.getByRole("button", { name: "Save view", exact: true }),
+    btnDeleteView: page.getByRole("button", { name: "Delete saved view" }),
+    tabScope: (name) => page.getByRole("tab", {
+      name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i"),
+    }),
+    rowTask: (title) => page.locator("article.task-row").filter({
+      has: page.locator("button.task-main").getByText(title, { exact: true }),
+    }),
+    msgError: page.locator(".tasks-view").getByRole("alert"),
+  };
+}
+
+export function taskRow(row, title) {
+  return {
+    row,
+    btnOpen: row.locator("button.task-main"),
+    btnDelete: row.getByRole("button", { name: `Delete ${title}`, exact: true }),
+    btnComplete: row.getByRole("button", { name: `Complete ${title}`, exact: true }),
+    btnReopen: row.getByRole("button", { name: `Reopen ${title}`, exact: true }),
+    txtStatus: row.locator(".task-status"),
+    txtPriority: row.locator(".priority-badge"),
+  };
+}
+
+export function taskDialog(page, mode = "edit") {
+  const dlg = page.getByRole("dialog", { name: mode === "new" ? "A new focus" : "Edit task" });
+  const taskField = (label) => field(dlg, label);
+  const secEffort = dlg.getByRole("region", { name: "Effort tracking" });
+  const secActivity = dlg.getByRole("region", { name: "Task activity" });
+  const secDependencies = dlg.getByRole("region", { name: "Task dependencies" });
+  const secApproval = dlg.getByRole("region", { name: "Closure approval" });
+  return {
+    dlg,
+    field: taskField,
+    inpTitle: taskField("What are you working on?"),
+    inpDetails: taskField("A few details"),
+    inpStart: taskField("Start date"),
+    inpDue: taskField("Due date"),
+    selStatus: taskField("Status"),
+    selPriority: taskField("Priority"),
+    inpResponsible: taskField("Responsible person"),
+    inpCategory: taskField("Category"),
+    selProject: taskField("Project"),
+    selDepartment: taskField("Department"),
+    inpProgram: taskField("Program"),
+    inpEstimate: taskField("Estimated effort (hours)"),
+    inpRemaining: taskField("Remaining effort (hours)"),
+    selType: taskField("Task type"),
+    selRisk: taskField("Risk level"),
+    selRiskCategory: taskField("Risk category"),
+    selImpact: taskField("Impact"),
+    selProbability: taskField("Probability"),
+    selRiskOwner: taskField("Risk owner"),
+    inpMitigation: taskField("Mitigation plan"),
+    inpProgress: taskField("Progress"),
+    chkAssignee: (name) => dlg.getByRole("checkbox", { name, exact: true }),
+    selAssigneeRole: (name) => dlg.getByLabel(`${name} task role`),
+    btnSave: dlg.getByRole("button", { name: mode === "new" ? "Add to my work" : "Save changes" }),
+    btnCancel: dlg.getByRole("button", { name: "Cancel" }),
+    btnClose: dlg.getByRole("button", { name: "Close dialog" }),
+    msgError: dlg.getByRole("alert"),
+    secEffort,
+    inpHours: secEffort.getByLabel("Hours worked"),
+    inpWorkNote: secEffort.getByLabel("Work note"),
+    btnLogEffort: secEffort.getByRole("button", { name: "Log effort" }),
+    rowEffort: secEffort.locator(".effort-entry"),
+    secActivity,
+    inpComment: secActivity.getByPlaceholder("Add a comment or update..."),
+    btnComment: secActivity.getByRole("button", { name: "Comment" }),
+    secDependencies,
+    inpDependencySearch: secDependencies.getByLabel("Search tasks to link"),
+    selDependencyTask: secDependencies.getByLabel("Task to link"),
+    selRelationship: field(secDependencies, "Relationship"),
+    btnAddDependency: secDependencies.getByRole("button", { name: "Add dependency" }),
+    btnRemoveDependency: (title) => secDependencies.getByRole("button", { name: `Remove dependency on ${title}` }),
+    secApproval,
+    inpApprovalNote: secApproval.getByPlaceholder("Add a note for the approver (optional)"),
+    btnRequestClosure: secApproval.getByRole("button", { name: "Request closure" }),
+    rowApproval: secApproval.locator(".approval-entry"),
+  };
+}
+
+export function overview(page) {
+  return {
+    secSummary: page.getByRole("region", { name: "Task summary" }),
+    sec: page.locator(".page-overview"),
+  };
+}
+
+export function timeline(page) {
+  const grpWhose = page.getByRole("group", { name: "Whose tasks" });
+  const grpRange = page.getByRole("group", { name: "Timeline range" });
+  return {
+    grpWhose,
+    btnMine: grpWhose.getByRole("button", { name: "My tasks" }),
+    btnEveryone: grpWhose.getByRole("button", { name: "Everyone" }),
+    grpRange,
+    btnRange: (name) => grpRange.getByRole("button", { name, exact: true }),
+    btnPrevious: page.getByRole("button", { name: "Previous period" }),
+    btnToday: page.getByRole("button", { name: "Today" }),
+    btnNext: page.getByRole("button", { name: "Next period" }),
+    chkCompleted: page.getByLabel("Show completed"),
+    btnProject: (name) => page.locator(".tl-group-label").filter({ hasText: name }),
+  };
+}
+
+export function reports(page) {
+  const sec = page.locator("#reports");
+  return {
+    sec,
+    btnReport: (name) => sec.getByRole("navigation", { name: "Standard reports" }).getByRole("button", { name, exact: true }),
+    btnExcel: sec.getByRole("button", { name: "Export Excel" }),
+    btnCsv: sec.getByRole("button", { name: "Export CSV" }),
+    btnPrint: sec.getByRole("button", { name: "Print / Save PDF" }),
+    msgError: sec.getByRole("alert"),
+  };
+}
+
+export function workspaceDialog(page, name) {
+  const dlg = page.getByRole("dialog", { name, exact: true });
+  return {
+    dlg,
+    btnClose: dlg.getByRole("button", { name: "Close dialog" }),
+    inpMember: field(dlg, "Add an existing account"),
+    selRole: field(dlg, "Team role"),
+    btnAddMember: dlg.getByRole("button", { name: "Add member" }),
+    selMemberRole: (name) => dlg.getByLabel(`${name} team role`),
+    btnRemoveMember: (name) => dlg.getByRole("button", { name: `Remove ${name}`, exact: true }),
+    inpWorkspace: field(dlg, "Create another workspace"),
+    btnCreate: dlg.getByRole("button", { name: "Create workspace" }),
+    msgError: dlg.getByRole("alert"),
+  };
+}
+
+export function projectsDialog(page) {
+  const dlg = page.getByRole("dialog", { name: "Projects & departments" });
+  return {
+    dlg,
+    btnClose: dlg.getByRole("button", { name: "Close project management" }),
+    inpDepartment: dlg.getByPlaceholder("New department"),
+    btnAddDepartment: dlg.locator(".project-inline-form").first().getByRole("button", { name: "Add" }),
+    inpDepartmentName: (name) => dlg.getByLabel(`Department name ${name}`),
+    btnDeleteDepartment: (name) => dlg.getByRole("button", { name: `Delete ${name}`, exact: true }),
+    selProject: field(dlg, "Existing projects"),
+    field: (label) => field(dlg.locator(".project-form"), label),
+    btnCreate: dlg.getByRole("button", { name: "Create project" }),
+    btnSave: dlg.getByRole("button", { name: "Save project" }),
+    btnDelete: dlg.getByRole("button", { name: "Delete project" }),
+    msgError: dlg.getByRole("alert"),
+  };
+}
+
+export function capacityDialog(page) {
+  const dlg = page.getByRole("dialog", { name: "Member capacity" });
+  return {
+    dlg,
+    btnClose: dlg.getByRole("button", { name: "Close capacity" }),
+    rowMember: (name) => dlg.locator(".capacity-row").filter({ has: page.getByText(name, { exact: true }) }),
+    inpHours: (row) => row.getByLabel("Weekly hours"),
+    btnSave: (row) => row.getByRole("button", { name: "Save", exact: true }),
+    msgError: dlg.getByRole("alert"),
+  };
+}
+
+export function configDialog(page) {
+  const dlg = page.getByRole("dialog", { name: "Workspace configuration" });
+  return {
+    dlg,
+    field: (label) => field(dlg, label),
+    chk: (label) => dlg.getByRole("checkbox", { name: label }),
+    btnSave: dlg.getByRole("button", { name: "Save configuration" }),
+    btnCancel: dlg.getByRole("button", { name: "Cancel" }),
+    btnClose: dlg.getByRole("button", { name: "Close configuration" }),
+    msgError: dlg.getByRole("alert"),
+  };
+}
+
+export function auditDialog(page) {
+  const dlg = page.getByRole("dialog", { name: "Audit trail" });
+  return {
+    dlg,
+    btnClose: dlg.getByRole("button", { name: "Close audit trail" }),
+    rowEvent: dlg.locator(".audit-entry"),
+  };
+}
+
+export function notifications(page) {
+  const sec = page.getByRole("region", { name: "Notifications" });
+  return {
+    sec,
+    btnMarkAll: sec.getByRole("button", { name: "Mark all read" }),
+    btnNotification: (text) => sec.locator(".notification-item").filter({ hasText: text }),
+    msgError: sec.getByRole("alert"),
+  };
+}
