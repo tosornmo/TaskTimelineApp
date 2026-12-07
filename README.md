@@ -52,7 +52,7 @@ All commands below are run from the repository root.
    python3 -m venv .venv
    source .venv/bin/activate
    python -m pip install --upgrade pip
-   pip install -r backend/requirements.txt
+   pip install -r backend/requirements-dev.txt
    ```
 
 4. **Install the frontend packages:**
@@ -101,7 +101,7 @@ Use **PowerShell** (Windows Terminal is recommended).
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
    python -m pip install --upgrade pip
-   pip install -r backend\requirements.txt
+   pip install -r backend\requirements-dev.txt
    ```
 
    If activation fails with *"running scripts is disabled on this system"*, allow local scripts once, then activate again:
@@ -193,30 +193,89 @@ In a real deployment, serve `dist/` from a web server or CDN that routes `/api` 
 
 ## 6. Test
 
-| Suite | Command | What it covers |
-| --- | --- | --- |
-| Backend | `python -m unittest discover -s backend/tests -t backend` | API, permissions, workflow rules, reports and paging. Uses its own temporary database |
-| Frontend | `npm test` | Helpers for view models and report exports (Node's built-in test runner) |
-| Build check | `npm run build` | Confirms the frontend compiles |
+There are three test suites, and one command runs them all and gathers the results in a single Allure report:
 
-Run all of them before you push:
+| Suite | Layer | Location | Run on its own |
+| --- | --- | --- | --- |
+| Frontend unit tests | unit | `frontend/tests/` | `npm test` |
+| Backend API tests | integration | `backend/tests/` | `npm run test:api` (venv active) |
+| UI end-to-end tests | e2e | `e2e/tests/` | `npm run test:e2e` |
+
+### One-time setup
+
+After the setup steps above (which install `backend/requirements-dev.txt`, including pytest and allure-pytest), install the Playwright browser:
 
 ```bash
-# macOS / Linux
-source .venv/bin/activate
-python -m unittest discover -s backend/tests -t backend && npm test && npm run build
+npx playwright install chromium
+```
+
+### Run everything
+
+```bash
+npm run test:all        # all three suites, then builds the Allure report
+npm run allure:open     # opens the report in your browser (Ctrl+C to stop)
+```
+
+The command is the same on macOS and Windows. The virtual environment's Python is found automatically, so you don't need to activate it; set `E2E_PYTHON` to use another interpreter.
+
+Every suite runs even if an earlier one fails. At the end you get a PASS/FAIL summary per suite, and the exit code is non-zero if anything failed. Extra arguments go to Playwright, for example `npm run test:all -- --headed`.
+
+Also run `npm run build` before you push to confirm the frontend compiles.
+
+### The Allure report
+
+The report has two views:
+
+- **Report** (`allure-report/awesome`): every test grouped by epic and feature (Frontend · Backend API · UI end-to-end). For each test it shows the steps, screenshots, parameters and labels, plus traces and video for failed browser tests.
+- **Dashboard** (`allure-report/dashboard`): pass rate, status trends over time, the testing pyramid (unit / integration / e2e), severities, durations and stability.
+
+Each run adds a line to `allure-history.jsonl`, which feeds the trend charts. Delete that file to reset the history.
+
+The Allure CLI is installed through npm, so Java isn't needed. `npm run test:all` also removes the Google Analytics tag that Allure 3 adds to its reports, so viewing a report never contacts a third party.
+
+### Backend API tests
+
+These are written with `unittest` and run through FastAPI's test client against a temporary database. They cover authentication, permissions, workflow rules, dependencies, reports, search, notifications, effort and audit. Run them with either runner:
+
+```bash
+python -m pytest                                          # or: npm run test:api
+python -m pytest -k test_name_fragment                    # a single test
+python -m unittest discover -s backend/tests -t backend   # without pytest
+```
+
+### UI end-to-end tests (Playwright)
+
+The browser tests sign in as Ava and follow one task through its whole lifecycle in the Northwind Operations workspace:
+
+1. Create a task with details and assign demo users (Noah Berg as Responsible, Omar Haddad as Contributor)
+2. Change its status from Open to In Progress
+3. Add workload (estimated and remaining effort)
+4. Log time spent and check that the totals update
+5. Delete it
+
+Each step is checked in the UI and against the REST API.
+
+The tests start their own servers and never touch your development database:
+
+- An API on port 8100 (`e2e/start_api.py`), using a fresh SQLite database in `e2e/.data/` loaded with the standard demo data
+- Vite on port 5190, with its proxy pointed at that API
+
+They can run while `npm run dev` is running.
+
+| Command | What it does |
+| --- | --- |
+| `npm run test:e2e` | Runs only the browser tests. The Playwright HTML report goes to `playwright-report/` (`npx playwright show-report`) |
+| `npx playwright test --ui` | Interactive mode for writing and debugging tests |
+| `npx playwright test --headed` | Runs with a visible browser |
+
+If a port is busy, override it with `E2E_API_PORT` / `E2E_WEB_PORT`:
+
+```bash
+E2E_API_PORT=8200 E2E_WEB_PORT=5290 npm run test:all           # macOS / Linux
 ```
 
 ```powershell
-# Windows PowerShell
-.\.venv\Scripts\Activate.ps1
-python -m unittest discover -s backend/tests -t backend; if ($?) { npm test }; if ($?) { npm run build }
-```
-
-To run a single backend test:
-
-```bash
-python -m unittest discover -s backend/tests -t backend -k test_name_fragment
+$env:E2E_API_PORT = "8200"; $env:E2E_WEB_PORT = "5290"; npm run test:all   # Windows PowerShell
 ```
 
 ---
@@ -282,12 +341,23 @@ backend/
   app/              FastAPI app: main.py (routes), models.py, schemas.py, security.py, scheduler.py, …
   migrations/       Alembic migrations (applied automatically when the API starts)
   scripts/          seed_demo_data.py, backup_database.py, restore_database.py
-  tests/            Backend unit tests
+  tests/            Backend API tests (unittest, run with pytest or unittest)
   run_scheduler.py  Notification worker entry point
-  requirements.txt
+  requirements.txt      Runtime dependencies
+  requirements-dev.txt  Runtime + test dependencies (pytest, allure-pytest)
 frontend/
   src/              React app (App.jsx, api.js, taskViewModel.js, styles.css, …)
   tests/            Frontend unit tests
-package.json        npm scripts: dev, build, test, preview
-vite.config.js      Vite config (root: frontend/, dev proxy to the API, output: dist/)
+e2e/
+  tests/            Playwright end-to-end tests (auth.setup.js, task-lifecycle.spec.js)
+  support/          Shared helpers for the e2e tests
+  start_api.py      Isolated, freshly seeded API for e2e runs
+scripts/
+  run-all-tests.mjs   Runs unit, API and e2e tests and builds one Allure report
+  allure-node-reporter.mjs  Writes Allure results for the frontend unit tests
+package.json        npm scripts: dev, build, test, test:api, test:e2e, test:all, allure:open, preview
+pytest.ini          pytest config for the backend API tests
+playwright.config.js  Playwright config (test servers, reporters)
+allurerc.mjs        Allure 3 config (report and dashboard plugins, history)
+vite.config.js      Vite config (root: frontend/, dev proxy to the API (DAYMARK_API_URL), output: dist/)
 ```

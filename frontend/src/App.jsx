@@ -666,6 +666,11 @@ function TaskModal({ task, members, projects, departments, user, configuration, 
     return () => { active = false; };
   }, [task?.id]);
 
+  // Logging effort reduces remaining effort on the server; keep the form in sync so saving doesn't overwrite it.
+  useEffect(() => {
+    setRemainingEffort(task?.remaining_effort_hours ?? "");
+  }, [task?.remaining_effort_hours]);
+
   async function submit(event) {
     event.preventDefault();
     setError("");
@@ -1085,7 +1090,7 @@ function TaskModal({ task, members, projects, departments, user, configuration, 
               Estimated {task.estimated_effort_hours ?? "—"} h · Remaining {task.remaining_effort_hours ?? "—"} h · Logged {task.actual_effort_hours} h
             </p>
             <form className="effort-form" onSubmit={submitEffort}>
-              <input aria-label="Hours worked" type="number" min="0.01" max="24" step="0.25" value={effortHours} onChange={(event) => setEffortHours(event.target.value)} placeholder="Hours" required disabled={!canEdit} />
+              <input aria-label="Hours worked" type="number" min="0.25" max="24" step="0.25" value={effortHours} onChange={(event) => setEffortHours(event.target.value)} placeholder="Hours" required disabled={!canEdit} />
               <input aria-label="Work note" value={effortNote} onChange={(event) => setEffortNote(event.target.value)} placeholder="What did you work on?" maxLength={500} disabled={!canEdit} />
               <button className="button button-outline" disabled={!canEdit || workflowBusy}>{workflowBusy ? "Saving..." : "Log effort"}</button>
             </form>
@@ -2655,6 +2660,21 @@ function Dashboard({ user, onSignOut }) {
     await loadWorkspaceMetadata(currentTeam.id);
   }
 
+  async function refreshAfterTaskActivity() {
+    const taskId = modalTask?.id;
+    await loadTasks(currentTeam.id);
+    await refreshReport(currentTeam.id);
+    await refreshNotifications(currentTeam.id);
+    if (!taskId) return;
+    try {
+      const fresh = await api.task(taskId);
+      // Only refresh if the same task is still open; the user may have closed or switched it meanwhile.
+      setModalTask((current) => (current?.id === fresh.id ? fresh : current));
+    } catch {
+      // The task may have been deleted; the list refresh above already reflects that.
+    }
+  }
+
   async function toggleTask(task) {
     try {
       const nextStatus = ["Completed", "Closed", "Cancelled"].includes(task.status) ? "Open" : "Completed";
@@ -2932,7 +2952,7 @@ function Dashboard({ user, onSignOut }) {
           <footer className="page-footer"><span>One thing at a time.</span><span>DAYMARK <span className="footer-spark">✳</span></span></footer>
         </div>
       </main>
-      {modalTask !== undefined && currentTeam && <TaskModal key={modalTask?.id || "new"} task={modalTask} members={members} projects={projects} departments={departments} user={user} configuration={configuration} canAssign={["Administrator", "Manager"].includes(currentTeam.role)} canApprove={["Administrator", "Manager"].includes(currentTeam.role)} canEdit={modalTask ? canEditTask(modalTask) : currentTeam.role !== "Reader"} onClose={() => setModalTask(undefined)} onSave={saveTask} onActivity={async () => { await loadTasks(currentTeam.id); await refreshReport(currentTeam.id); await refreshNotifications(currentTeam.id); }} />}
+      {modalTask !== undefined && currentTeam && <TaskModal key={modalTask?.id || "new"} task={modalTask} members={members} projects={projects} departments={departments} user={user} configuration={configuration} canAssign={["Administrator", "Manager"].includes(currentTeam.role)} canApprove={["Administrator", "Manager"].includes(currentTeam.role)} canEdit={modalTask ? canEditTask(modalTask) : currentTeam.role !== "Reader"} onClose={() => setModalTask(undefined)} onSave={saveTask} onActivity={refreshAfterTaskActivity} />}
       {teamModalOpen && currentTeam && <TeamModal team={currentTeam} members={members} currentUserId={user.id} canManageMembers={currentTeam.role === "Administrator"} onClose={() => setTeamModalOpen(false)} onCreate={createTeam} onAdd={addTeamMember} onUpdateRole={updateTeamMemberRole} onRemove={removeTeamMember} />}
       {configurationModalOpen && currentTeam?.role === "Administrator" && <WorkspaceConfigurationModal configuration={configuration} deliveryHealth={deliveryHealth} onClose={() => setConfigurationModalOpen(false)} onSave={saveConfiguration} />}
       {projectManagerOpen && currentTeam && ["Administrator", "Manager"].includes(currentTeam.role) && <ProjectManagerModal departments={departments} projects={projects} members={members} configuration={configuration} onClose={() => setProjectManagerOpen(false)} onCreateDepartment={createDepartment} onRenameDepartment={renameDepartment} onDeleteDepartment={deleteDepartment} onSaveProject={saveProject} onDeleteProject={deleteProject} />}
