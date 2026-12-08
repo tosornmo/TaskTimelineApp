@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -189,6 +190,7 @@ class TaskEffortEntry(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
     hours = Column(Float, nullable=False)
     note = Column(String(500), nullable=False, default="")
+    work_date = Column(Date, nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     task = relationship("Task", back_populates="effort_entries")
@@ -220,6 +222,24 @@ class ProjectResource(Base):
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
     membership_id = Column(Integer, ForeignKey("team_memberships.id", ondelete="CASCADE"), nullable=False)
     weekly_hours = Column(Float, nullable=False)
+
+
+class EmployeeCostRate(Base):
+    __tablename__ = "employee_cost_rates"
+    __table_args__ = (UniqueConstraint("team_id", "user_id", "effective_from", name="uq_employee_rate_date"),)
+
+    id = Column(Integer, primary_key=True)
+    team_id = Column(Integer, ForeignKey("teams.id", ondelete="CASCADE"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
+    effective_from = Column(Date, nullable=False)
+    hourly_cost = Column(Numeric(14, 2), nullable=False)
+
+
+class ProjectBudget(Base):
+    __tablename__ = "project_budgets"
+
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True)
+    amount = Column(Numeric(16, 2), nullable=False)
 
 
 class TaskClosureApproval(Base):

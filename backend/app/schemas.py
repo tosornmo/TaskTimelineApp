@@ -528,6 +528,13 @@ class ProjectResourceResponse(BaseModel):
 class TaskEffortCreate(BaseModel):
     hours: float
     note: constr(max_length=500) = ""
+    work_date: Optional[date] = None
+
+    @validator("work_date")
+    def validate_work_date(cls, value):
+        if value is not None and value > date.today():
+            raise ValueError("Work date cannot be in the future.")
+        return value
 
     @validator("hours")
     def validate_logged_hours(cls, value):
@@ -548,6 +555,7 @@ class TaskEffortResponse(BaseModel):
     hours: float
     note: str
     created_at: datetime
+    work_date: date
 
 
 class TeamMemberCapacityUpdate(BaseModel):

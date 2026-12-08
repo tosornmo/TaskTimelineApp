@@ -45,6 +45,152 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 201, response.text)
         return response.json()["access_token"]
 
+    def planning_fixture(self):
+        admin = {"Authorization": "Bearer " + self.register("planning-admin@example.com")}
+        worker = {"Authorization": "Bearer " + self.register("planning-worker@example.com")}
+        reader = {"Authorization": "Bearer " + self.register("planning-reader@example.com")}
+        outsider = {"Authorization": "Bearer " + self.register("planning-outsider@example.com")}
+        team = self.client.get("/api/teams", headers=admin).json()[0]["id"]
+        employee = self.client.get("/api/auth/me", headers=worker).json()["id"]
+        for email, role in (("planning-worker@example.com", "Standard User"), ("planning-reader@example.com", "Reader")):
+            response = self.client.post(f"/api/teams/{team}/members", headers=admin, json={"email": email, "role": role})
+            self.assertEqual(response.status_code, 201, response.text)
+        project = self.client.post(f"/api/teams/{team}/projects", headers=admin, json={"name": "Costed project"}).json()["id"]
+        response = self.client.post(f"/api/tasks?team_id={team}", headers=admin, json={
+            "title": "Costed work", "project_id": project, "start_date": str(date.today()),
+            "due_date": str(date.today()), "remaining_effort_hours": 10,
+            "assignments": [{"user_id": employee, "role": "Owner"}],
+        })
+        self.assertEqual(response.status_code, 201, response.text)
+        return admin, worker, reader, outsider, team, employee, project, response.json()["id"]
+
+    def test_dated_costs_budgets_forecast_and_time_corrections(self):
+        admin, worker, _, _, team, employee, project, task = self.planning_fixture()
+        yesterday = date.today() - timedelta(days=1)
+        for effective, cost in ((yesterday, "100.00"), (date.today(), "200.00"),
+                                (date.today() + timedelta(days=30), "2000.00")):
+            saved = self.client.put(f"/api/teams/{team}/cost-rates/{employee}", headers=admin,
+                                    json={"effective_from": str(effective), "hourly_cost": cost})
+            self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(self.client.put(f"/api/projects/{project}/budget", headers=admin, json={"amount": "5000"}).status_code, 200)
+        entries = []
+        for worked, hours in ((yesterday, 2), (date.today(), 1)):
+            response = self.client.post(f"/api/tasks/{task}/effort", headers=worker,
+                                        json={"hours": hours, "note": "Delivery", "work_date": str(worked)})
+            self.assertEqual(response.status_code, 201, response.text)
+            entries.append(response.json())
+        url = f"/api/teams/{team}/spending?anchor={date.today()}&period=month&project_id={project}"
+        report = self.client.get(url, headers=admin)
+        self.assertEqual(report.status_code, 200, report.text)
+        report = report.json()
+        self.assertEqual(report["actual_to_date"], 400)
+        self.assertEqual(report["forecast"], 1800)
+        self.assertEqual(report["series"][-1]["remaining_budget"], 4600)
+        self.assertEqual(report["period_spend"], 400 if yesterday.month == date.today().month else 200)
+        corrected = self.client.patch(f"/api/time-entries/{entries[0]['id']}", headers=worker,
+                                      json={"hours": 3, "note": "Corrected delivery", "work_date": str(yesterday)})
+        self.assertEqual(corrected.status_code, 200, corrected.text)
+        report = self.client.get(url, headers=admin).json()
+        self.assertEqual(report["actual_to_date"], 500)
+        self.assertEqual(report["forecast"], 1900)
+        self.assertEqual(self.client.get(f"/api/tasks/{task}", headers=worker).json()["remaining_effort_hours"], 7)
+        time_url = f"/api/teams/{team}/time-entries?from_date={yesterday}&to_date={date.today()}"
+        listed = self.client.get(time_url, headers=worker).json()
+        self.assertEqual(listed["total"], 2)
+        self.assertTrue(any(item["note"] == "Corrected delivery" for item in listed["items"]))
+        self.assertEqual(self.client.get(time_url + "&offset=100", headers=worker).json()["items"], [])
+        capacity = self.client.get(f"/api/teams/{team}/capacity", headers=admin).json()
+        self.assertEqual(next(row for row in capacity if row["user_id"] == employee)["actual_effort_hours"], 4)
+        audit = self.client.get(f"/api/teams/{team}/audit", headers=admin).json()
+        self.assertTrue(any(item["event_type"] == "effort_corrected" for item in audit))
+        # Changing a dated rate intentionally reprices earlier work.
+        self.client.put(f"/api/teams/{team}/cost-rates/{employee}", headers=admin,
+                        json={"effective_from": str(yesterday), "hourly_cost": "50"})
+        self.assertEqual(self.client.get(url, headers=admin).json()["actual_to_date"], 350)
+        self.client.patch(f"/api/time-entries/{entries[0]['id']}", headers=worker,
+                          json={"hours": 3, "work_date": str(date.today() - timedelta(days=10))})
+        capacity = self.client.get(f"/api/teams/{team}/capacity", headers=admin).json()
+        self.assertEqual(next(row for row in capacity if row["user_id"] == employee)["actual_effort_hours"], 1)
+
+    def test_planning_permissions_validation_and_missing_data(self):
+        admin, worker, reader, outsider, team, employee, project, task = self.planning_fixture()
+        url = f"/api/teams/{team}/spending?anchor={date.today()}&project_id={project}"
+        report = self.client.get(url, headers=admin).json()
+        self.assertIsNone(report["budget"])
+        self.assertIsNone(report["forecast"])
+        self.assertEqual(report["unestimated_tasks"], 1)
+        entry = self.client.post(f"/api/tasks/{task}/effort", headers=admin, json={"hours": 1}).json()
+        report = self.client.get(url, headers=admin).json()
+        self.assertEqual(report["missing_rate_entries"], 1)
+        self.assertIsNone(report["actual_to_date"])
+        self.assertIsNone(report["period_spend"])
+        self.assertTrue(all(point["spend"] is None and point["remaining_budget"] is None for point in report["series"]))
+        for headers, status in ((worker, 403), (reader, 403), (outsider, 404)):
+            self.assertEqual(self.client.get(url, headers=headers).status_code, status)
+            self.assertEqual(self.client.put(f"/api/teams/{team}/cost-rates/{employee}", headers=headers,
+                                           json={"effective_from": str(date.today()), "hourly_cost": "100"}).status_code, status)
+            self.assertEqual(self.client.put(f"/api/projects/{project}/budget", headers=headers, json={"amount": "1000"}).status_code, status)
+            self.assertEqual(self.client.patch(f"/api/time-entries/{entry['id']}", headers=headers, json={"hours": 2}).status_code, status)
+        self.assertEqual(self.client.patch(f"/api/time-entries/{entry['id']}", headers=admin, json={"hours": 2}).status_code, 200)
+        time_url = f"/api/teams/{team}/time-entries?from_date={date.today()}&to_date={date.today()}"
+        self.assertEqual(self.client.get(time_url, headers=worker).json()["items"], [])
+        admin_id = self.client.get("/api/auth/me", headers=admin).json()["id"]
+        self.assertEqual(self.client.get(time_url + f"&employee_id={admin_id}", headers=worker).status_code, 403)
+        self.assertEqual(self.client.get(time_url + "&offset=-1", headers=admin).status_code, 422)
+        self.assertEqual(self.client.get(f"/api/teams/{team}/time-entries?from_date=2026-02-02&to_date=2026-02-01", headers=admin).status_code, 422)
+        for payload in ({"hours": 0}, {"hours": -1}, {"hours": 25}, {"hours": 1, "work_date": str(date.today() + timedelta(days=1))}):
+            self.assertEqual(self.client.patch(f"/api/time-entries/{entry['id']}", headers=worker, json=payload).status_code, 422)
+        for cost in ("-1", "1.001", "NaN", "Infinity"):
+            self.assertEqual(self.client.put(f"/api/teams/{team}/cost-rates/{employee}", headers=admin,
+                                            json={"effective_from": str(date.today()), "hourly_cost": cost}).status_code, 422)
+        self.assertEqual(self.client.put(f"/api/projects/{project}/budget", headers=admin, json={"amount": -1}).status_code, 422)
+        self.assertEqual(self.client.get(url + "&period=year", headers=admin).status_code, 422)
+        self.assertEqual(self.client.get(f"/api/teams/{team}/spending?anchor={date.today()}&project_id=999999", headers=admin).status_code, 404)
+        self.assertNotIn("hourly_cost", str(self.client.get(f"/api/teams/{team}/projects", headers=worker).json()))
+        historical = self.client.get(url.replace(str(date.today()), "2020-01-15"), headers=admin).json()
+        self.assertIsNone(historical["forecast"])
+
+    def test_spending_period_boundaries(self):
+        from app.planning import period_bounds
+        self.assertEqual(period_bounds(date(2024, 2, 20), "month"), (date(2024, 2, 1), date(2024, 2, 29)))
+        self.assertEqual(period_bounds(date(2026, 12, 31), "week"), (date(2026, 12, 28), date(2027, 1, 3)))
+        self.assertEqual(period_bounds(date(2026, 12, 31), "quarter"), (date(2026, 10, 1), date(2026, 12, 31)))
+        self.assertEqual(period_bounds(date(2026, 4, 1), "quarter"), (date(2026, 4, 1), date(2026, 6, 30)))
+
+    def test_time_cost_migration_upgrades_existing_database(self):
+        database_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+        database_file.close()
+        existing_engine = create_engine("sqlite:///{}".format(database_file.name))
+        try:
+            upgrade_database(existing_engine)
+            with existing_engine.begin() as connection:
+                connection.execute(text("DROP TABLE project_budgets"))
+                connection.execute(text("DROP TABLE employee_cost_rates"))
+                connection.execute(text("ALTER TABLE task_effort_entries DROP COLUMN work_date"))
+                connection.execute(text("UPDATE alembic_version SET version_num = '0002_project_resources'"))
+                connection.execute(text("CREATE TABLE migration_marker (value INTEGER NOT NULL)"))
+                connection.execute(text("INSERT INTO migration_marker (value) VALUES (42)"))
+            upgrade_database(existing_engine)
+            self.assertIn("employee_cost_rates", inspect(existing_engine).get_table_names())
+            self.assertIn("project_budgets", inspect(existing_engine).get_table_names())
+            self.assertIn("work_date", {column["name"] for column in inspect(existing_engine).get_columns("task_effort_entries")})
+            with existing_engine.connect() as connection:
+                self.assertEqual(connection.execute(text("SELECT value FROM migration_marker")).scalar(), 42)
+        finally:
+            existing_engine.dispose()
+            os.unlink(database_file.name)
+
+    def test_board_project_filters_keep_unlinked_tasks_separate(self):
+        admin, _, _, outsider, team, _, project, linked = self.planning_fixture()
+        unlinked = self.client.post(f"/api/tasks?team_id={team}", headers=admin, json={
+            "title": "No project", "start_date": str(date.today()), "due_date": str(date.today()),
+        }).json()["id"]
+        base = f"/api/tasks?team_id={team}"
+        self.assertEqual([task["id"] for task in self.client.get(base + "&without_project=true", headers=admin).json()], [unlinked])
+        self.assertEqual([task["id"] for task in self.client.get(base + f"&project_id={project}", headers=admin).json()], [linked])
+        self.assertEqual(self.client.get(base + f"&project_id={project}&without_project=true", headers=admin).status_code, 422)
+        self.assertEqual(self.client.get(base + "&without_project=true", headers=outsider).status_code, 404)
+
     def test_registration_login_and_private_tasks(self):
         """Register and sign in; keep each user's tasks private.
 
@@ -756,6 +902,17 @@ class TaskApiTests(unittest.TestCase):
             self.assertEqual(summary["users"], 20)
             self.assertEqual(summary["workspaces"], 3)
             self.assertEqual(summary["tasks"], 150)
+            self.assertEqual(summary["project_budgets"], 12)
+            self.assertGreater(summary["project_resources"], 0)
+            self.assertGreater(summary["cost_rates"], 40)
+            self.assertEqual(db.execute(text("SELECT COUNT(*) FROM employee_cost_rates WHERE hourly_cost < 950 OR hourly_cost > 1700")).scalar(), 0)
+            self.assertGreater(db.execute(text("SELECT COUNT(DISTINCT hourly_cost) FROM employee_cost_rates")).scalar(), 10)
+            self.assertEqual(db.execute(text("SELECT COUNT(*) FROM task_effort_entries WHERE work_date IS NULL")).scalar(), 0)
+            self.assertGreater(db.execute(text("SELECT COUNT(*) FROM task_effort_entries WHERE date(created_at) > work_date")).scalar(), 0)
+            self.assertEqual(db.execute(text(
+                "SELECT COUNT(*) FROM project_resources r JOIN projects p ON p.id = r.project_id "
+                "JOIN team_memberships m ON m.id = r.membership_id WHERE p.team_id != m.team_id"
+            )).scalar(), 0)
             with self.assertRaises(DemoDataExists):
                 seed_demo_data(db, task_count=10)
             missing_risk = db.execute(
@@ -787,6 +944,45 @@ class TaskApiTests(unittest.TestCase):
             departments = self.client.get("/api/teams/{}/departments".format(team["id"]), headers=headers)
             self.assertEqual(departments.status_code, 200, departments.text)
             self.assertEqual(len(departments.json()), 3)
+            allocations = self.client.get(f"/api/teams/{team['id']}/project-resources", headers=headers).json()
+            self.assertTrue(allocations)
+            self.assertTrue(any(
+                sum(item["weekly_hours"] for item in allocations if item["user_id"] == member["user_id"]) > member["weekly_capacity_hours"]
+                for member in capacity.json()
+            ))
+            for period in ("week", "month", "quarter"):
+                spending = self.client.get(
+                    f"/api/teams/{team['id']}/spending?anchor={date.today()}&period={period}", headers=headers,
+                )
+                self.assertEqual(spending.status_code, 200, spending.text)
+                figures = spending.json()
+                self.assertEqual(figures["missing_rate_entries"], 0)
+                self.assertEqual(figures["unestimated_tasks"], 0)
+                self.assertGreater(figures["actual_to_date"], 0)
+                self.assertGreater(figures["forecast"], figures["actual_to_date"])
+                self.assertIsNotNone(figures["budget"])
+                self.assertAlmostEqual(figures["series"][-1]["remaining_budget"], figures["budget"] - figures["actual_to_date"], places=2)
+            projects = self.client.get(f"/api/teams/{team['id']}/projects", headers=headers).json()
+            for project in projects:
+                seeded = next(item for item in summary["planning_scenarios"] if item["project"] == project["name"])
+                response = self.client.get(
+                    f"/api/teams/{team['id']}/spending?anchor={date.today()}&project_id={project['id']}", headers=headers,
+                )
+                self.assertEqual(response.status_code, 200, response.text)
+                figures = response.json()
+                self.assertEqual(figures["actual_to_date"], seeded["actual"])
+                self.assertEqual(figures["forecast"], seeded["forecast"])
+                self.assertEqual(figures["budget"], seeded["budget"])
+                if seeded["scenario"] == "Healthy headroom":
+                    self.assertLess(figures["forecast"], figures["budget"])
+                elif seeded["scenario"] == "Forecast over budget":
+                    self.assertLess(figures["actual_to_date"], figures["budget"])
+                    self.assertGreater(figures["forecast"], figures["budget"])
+                elif seeded["scenario"] == "Already overspent":
+                    self.assertGreater(figures["actual_to_date"], figures["budget"])
+                else:
+                    self.assertGreater(figures["forecast"] / figures["budget"], 0.95)
+                    self.assertLess(figures["forecast"], figures["budget"])
 
     def test_task_paging_scopes_summary_and_activity(self):
         """Keep task pages, counts, filters and activity consistent.

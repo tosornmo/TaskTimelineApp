@@ -30,7 +30,7 @@ export function shell(page) {
     lnkTimeline: nav.getByRole("link", { name: "Timeline" }),
     lnkReports: nav.getByRole("link", { name: "Reports" }),
     btnProjects: nav.getByRole("link", { name: "Projects" }),
-    btnCapacity: nav.getByRole("button", { name: "Capacity" }),
+    lnkCapacity: nav.getByRole("link", { name: "Capacity" }),
     btnConfig: nav.getByRole("button", { name: "Configuration" }),
     btnAudit: nav.getByRole("button", { name: "Audit trail" }),
     btnSignOut: page.locator(".profile-button"),
@@ -152,7 +152,8 @@ export function board(page) {
     btnMine: grpWhose.getByRole("button", { name: "My tasks" }),
     btnEveryone: grpWhose.getByRole("button", { name: "Everyone" }),
     inpSearch: page.getByLabel("Search board tasks"),
-    secColumn: (status) => page.getByRole("region", { name: `${status} column`, exact: true }),
+    secProject: (name) => page.getByRole("region", { name: `Project: ${name}`, exact: true }),
+    secColumn: (status, project = "No project") => page.getByRole("region", { name: `Project: ${project}`, exact: true }).getByRole("region", { name: `${status} column`, exact: true }),
     cardTask: (title) => page.locator(".board-card").filter({
       has: page.getByRole("button", { name: title, exact: true }),
     }),
@@ -245,11 +246,10 @@ export function departmentDialog(page, mode) {
   };
 }
 
-export function capacityDialog(page) {
-  const dlg = page.getByRole("dialog", { name: "Member capacity" });
+export function capacityPage(page) {
+  const dlg = page.getByRole("region", { name: "Member capacity" });
   return {
     dlg,
-    btnClose: dlg.getByRole("button", { name: "Close capacity" }),
     rowMember: (name) => dlg.locator(".capacity-row").filter({ has: page.getByText(name, { exact: true }) }),
     inpHours: (row) => row.getByLabel("Weekly hours"),
     btnSave: (row) => row.getByRole("button", { name: "Save", exact: true }),

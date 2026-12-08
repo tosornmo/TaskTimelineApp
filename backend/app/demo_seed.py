@@ -3,9 +3,11 @@
 import json
 import random
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 from . import models
 from .main import FINISHED_STATUSES, default_team_configuration
+from .planning import rate_on
 from .security import hash_password
 
 
@@ -840,12 +842,114 @@ class _Seeder:
                         total -= entry["hours"] - reduced
                         entry["hours"] = reduced
 
+    def create_planning_data(self):
+        """Populate complete costs and contrasting project budget/allocation scenarios."""
+        for index, entry in enumerate(self.efforts):
+            entry["work_date"] = entry["created_at"].date()
+            if index % 7 == 0:
+                entry["created_at"] = min(entry["created_at"] + timedelta(days=2), self.now)
+
+        quarter_start = date(self.today.year, (self.today.month - 1) // 3 * 3 + 1, 1)
+        next_quarter = (quarter_start + timedelta(days=93)).replace(day=1)
+        self.planning_scenarios = []
+        rate_count = resource_count = 0
+        for ws_index, ws in enumerate(self.workspaces):
+            team = ws["team"]
+            rates = []
+            memberships = {
+                item.user_id: item.id
+                for item in self.db.query(models.TeamMembership).filter_by(team_id=team.id).all()
+            }
+            capacities = {
+                item.user_id: item.weekly_capacity_hours
+                for item in self.db.query(models.TeamMemberCapacity).filter_by(team_id=team.id).all()
+            }
+            workers = [member for member in ws["members"] if member["role"] != "Reader"]
+            for index, member in enumerate(workers):
+                employee = member["user"]
+                current = Decimal(self.rng.randint(950, 1700))
+                for effective, hourly_cost in (
+                    (team.created_at.date() - timedelta(days=1), max(Decimal(950), (current * Decimal("0.96")).quantize(Decimal("0.01")))),
+                    (quarter_start, current),
+                    (next_quarter, min(Decimal(1700), (current * Decimal("1.04")).quantize(Decimal("0.01")))),
+                ):
+                    rate = models.EmployeeCostRate(
+                        team_id=team.id, user_id=employee.id, effective_from=effective, hourly_cost=hourly_cost,
+                    )
+                    self.db.add(rate)
+                    rates.append(rate)
+                    self._planning_audit(ws, "employee_rate_saved", "team_member", employee.id,
+                                         {"effective_from": str(effective), "before": None, "after": str(hourly_cost)})
+                    rate_count += 1
+
+                # Ava's administrative capacity is deliberately left unallocated.
+                if employee.id == self.users[0].id:
+                    continue
+                ratio = 1.2 if member["weight"] >= 2 else 1.0 if member["weight"] >= 1.2 else 0.75
+                total = capacities[employee.id] * ratio
+                first_share = round(total * 0.6 * 4) / 4
+                for project_index, hours in ((index % 4, first_share), ((index + 1) % 4, total - first_share)):
+                    project = ws["projects"][project_index]
+                    self.db.add(models.ProjectResource(
+                        project_id=project.id, membership_id=memberships[employee.id], weekly_hours=round(hours, 2),
+                    ))
+                    self._planning_audit(ws, "project_resource_updated", "project", project.id,
+                                         {"user_id": employee.id, "before": None, "weekly_hours": round(hours, 2)})
+                    resource_count += 1
+
+            for project_index, project in enumerate(ws["projects"]):
+                tasks = [task for task in ws["tasks"] if task.project_id == project.id]
+                task_ids = {task.id for task in tasks}
+                actual = Decimal(0)
+                for entry in self.efforts:
+                    if entry["task_id"] not in task_ids:
+                        continue
+                    rate = rate_on(rates, entry["user_id"], entry["work_date"])
+                    if rate is None:
+                        raise ValueError("Demo time entry has no applicable employee cost rate.")
+                    actual += Decimal(str(entry["hours"])) * rate
+                remaining = Decimal(0)
+                for task in tasks:
+                    if task.status in FINISHED_STATUSES | {"Cancelled"}:
+                        continue
+                    assignees = self.task_workers[task.id]
+                    task_rates = [rate_on(rates, employee, self.today) for employee in assignees]
+                    if not task_rates or any(rate is None for rate in task_rates):
+                        raise ValueError("Demo task has no costed assignees.")
+                    remaining += Decimal(str(task.remaining_effort_hours)) * sum(task_rates, Decimal(0)) / len(task_rates)
+                forecast = actual + remaining
+                scenario, target = (
+                    ("Healthy headroom", forecast * Decimal("1.25")),
+                    ("Forecast over budget", (actual + forecast) / 2),
+                    ("Already overspent", actual * Decimal("0.85")),
+                    ("Near budget limit", forecast * Decimal("1.02")),
+                )[project_index]
+                amount = max(Decimal("1.00"), target.quantize(Decimal("0.01")))
+                self.db.add(models.ProjectBudget(project_id=project.id, amount=amount))
+                self._planning_audit(ws, "project_budget_saved", "project", project.id,
+                                     {"before": None, "after": str(amount), "currency": "NOK"})
+                self.planning_scenarios.append({
+                    "workspace": team.name, "project": project.name, "scenario": scenario,
+                    "budget": float(amount), "actual": float(round(actual, 2)), "forecast": float(round(forecast, 2)),
+                })
+        self.counts.update(cost_rates=rate_count, project_budgets=len(self.planning_scenarios), project_resources=resource_count)
+
+    def _planning_audit(self, ws, event_type, entity_type, entity_id, details):
+        self.audits.append({
+            "team_id": ws["team"].id, "actor_user_id": self.users[0].id,
+            "event_type": event_type, "entity_type": entity_type, "entity_id": entity_id,
+            "details": json.dumps(details, sort_keys=True), "remote_address": "127.0.0.1",
+            "created_at": self.now - timedelta(minutes=1),
+        })
+
     def flush_bulk(self):
         effort_history = []
         task_by_id = {task.id: task for ws in self.workspaces for task in ws["tasks"]}
         for entry in self.efforts:
             task = task_by_id[entry["task_id"]]
-            self.add_history(task, entry["user_id"], "effort_logged", {"hours": entry["hours"], "note": entry["note"]}, entry["created_at"])
+            self.add_history(task, entry["user_id"], "effort_logged",
+                             {"hours": entry["hours"], "note": entry["note"], "work_date": str(entry["work_date"])},
+                             entry["created_at"])
             entry.pop("team_id")
             effort_history.append(entry)
         self.db.bulk_insert_mappings(models.TaskEffortEntry, effort_history)
@@ -876,6 +980,7 @@ def seed_demo_data(db, task_count=1000, seed=20261206, member_email=None, now=No
     seeder.create_tasks()
     seeder.create_dependencies()
     seeder.calibrate_capacity()
+    seeder.create_planning_data()
     seeder.create_saved_filters()
     seeder.create_login_audit()
     seeder.flush_bulk()
@@ -891,4 +996,5 @@ def seed_demo_data(db, task_count=1000, seed=20261206, member_email=None, now=No
         tasks=len(tasks),
         overdue=sum(1 for t in tasks if t.status not in FINISHED_STATUSES | {"Cancelled"} and t.due_date < seeder.today),
         statuses=dict(sorted(status_counts.items())),
+        planning_scenarios=seeder.planning_scenarios,
     )

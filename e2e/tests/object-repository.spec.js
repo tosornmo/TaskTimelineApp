@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import * as allure from "allure-js-commons";
 import { isoDate, storedSession, WORKSPACE } from "../support/daymark.js";
 import {
-  auditDialog, capacityDialog, configDialog, departmentDialog, notifications, overview,
+  auditDialog, capacityPage, configDialog, departmentDialog, notifications, overview,
   projectsDialog, projectsPage, reports, shell, taskDialog, tasks, timeline, workspaceDialog,
 } from "../support/objects.js";
 
@@ -28,11 +28,12 @@ test("reusable objects locate the main workspace controls", async ({ page }) => 
   await expect(projects.field("Project name"), "Project management should expose the project name field").toBeVisible();
   await projects.btnClose.click();
 
-  await app.btnCapacity.click();
-  const capacity = capacityDialog(page);
+  await app.lnkCapacity.click();
+  const capacity = capacityPage(page);
   const row = capacity.rowMember("Ava Lindqvist");
   await expect(capacity.inpHours(row), "Ava's capacity field should be visible").toBeVisible();
-  await capacity.btnClose.click();
+  await expect(page).toHaveURL(/#capacity$/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await app.btnConfig.click();
   const config = configDialog(page);
@@ -145,13 +146,13 @@ test("create and edit projects and departments", async ({ page }) => {
   await expect(manager.field("Program")).toHaveValue("Launch program");
   await expect(manager.field("Mitigation plan")).toHaveValue("Review before launch.");
   await manager.btnClose.click();
-  await shell(page).btnCapacity.click();
-  const capacity = capacityDialog(page);
+  await shell(page).lnkCapacity.click();
+  const capacity = capacityPage(page);
   const ava = capacity.rowMember("Ava Lindqvist");
   await capacity.inpHours(ava).fill("5");
   await ava.getByRole("button", { name: "Save" }).click();
   await expect(ava).toContainText("0 / 5 h/week allocated to projects");
-  await capacity.btnClose.click();
+  await shell(page).btnProjects.click();
 
   await row(renamedProject).click();
   const resources = manager.dlg.getByRole("region", { name: "Project resources" });
@@ -178,17 +179,17 @@ test("create and edit projects and departments", async ({ page }) => {
   await resources.getByRole("button", { name: "Add resource" }).click();
   await expect(resources.getByLabel("Ava Lindqvist project hours per week")).toHaveValue("4");
   await manager.btnClose.click();
-  await shell(page).btnCapacity.click();
+  await shell(page).lnkCapacity.click();
   await expect(ava).toContainText("7 / 5 h/week allocated to projects · Over capacity");
-  await capacity.btnClose.click();
+  await shell(page).btnProjects.click();
   await row("Customer Portal Refresh").click();
   page.once("dialog", (dialog) => dialog.accept());
   await resources.getByRole("button", { name: "Remove Ava Lindqvist from project" }).click();
   await expect(resources.getByLabel("Ava Lindqvist project hours per week")).toHaveCount(0);
   await manager.btnClose.click();
-  await shell(page).btnCapacity.click();
+  await shell(page).lnkCapacity.click();
   await expect(ava).toContainText("3 / 5 h/week allocated to projects");
-  await capacity.btnClose.click();
+  await shell(page).btnProjects.click();
   await row(renamedProject).click();
   await manager.field("Project name").fill("Unsaved");
   page.once("dialog", (dialog) => dialog.dismiss());

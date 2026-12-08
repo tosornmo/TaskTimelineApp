@@ -148,13 +148,26 @@ The database schema is created and migrated automatically when the API starts.
 
 ### Task board
 
-Select **Board** in the sidebar for a Kanban view of the current workspace. Columns follow the workspace's configured statuses, including completed and cancelled tasks. Search or switch between **Everyone** and **My tasks**; use **Show more** to load additional cards in a column. Open a card to edit its details, or move it by dragging or using its **Move to** menu. Moves are subject to the same permissions, workflow, dependency and approval rules as the task editor; the board displays any errors returned by the API.
+Select **Board** in the sidebar for project swimlanes in the current workspace. Expand a project to see its configured status columns, including completed and cancelled tasks. **No project** includes unlinked tasks (including legacy project text) and starts expanded; other lanes load cards only when expanded. Search or switch between **Everyone** and **My tasks**; use **Show more** to load additional cards in a column. Drag between statuses within the same project or use a card's **Move to** menu. To change projects, edit the task. All moves retain the task editor's permission, workflow, dependency and approval checks.
 
 ### Projects and departments
 
 Workspace administrators and managers can open **Projects** in the sidebar to browse and search the Projects and Departments lists. Select a row to edit it, or use **New project** or **New department** to create one. Project entries show their department, program and risk level; the project form also manages risk details. Deleting a project leaves its name on linked tasks as legacy text, while deleting a department removes its links from projects and tasks.
 
 After creating a project, open it to add workspace members as resources and set their allocated hours per week. Resource changes are saved separately from project details. The project form and **Capacity** show each member's total project allocation against their workspace weekly capacity and warn when it is exceeded; over-allocation is allowed. Project allocations are independent of task effort and do not change the existing planned-effort utilization calculation. Removing a resource, project, or workspace member removes the associated allocation.
+
+### Capacity, time and spending
+
+**Capacity** is a dedicated sidebar page, not a popup. Administrators and Managers can edit weekly workspace capacities and view project allocations. Members can filter their own dated task time entries and correct hours, notes and work dates; Managers and Administrators can filter by employee and correct any workspace entry. Readers cannot edit. Time entries are paginated (100 per page; date ranges up to 366 days). New time is logged from the existing task form with a work date, which cannot be in the future. Older entries without a work date use their creation date. Last-seven-day capacity actuals use work dates.
+
+Corrections are audited and leave the task's remaining-effort estimate unchanged; edit the task separately when the work estimate needs revision. New effort logging retains its existing automatic remaining-effort reduction.
+
+Only Administrators and Managers can access **costs, budgets and forecasting**, both in the UI and API:
+
+- Save employee hourly costs in **NOK**, effective from a chosen date, and project lifetime budgets. Saving the same employee/date updates that rate; backdated changes deliberately recalculate historical spending.
+- Choose a project or the workspace and a weekly, monthly or quarterly calendar period. The budget burndown shows lifetime budget less cumulative actual spending through each day; period spending is also shown separately. Expand the chart's daily table for accessible values.
+- Forecast at completion = actual spending through today + remaining task effort split equally across non-Observer assignees at their current hourly rates. Completed, Closed and Cancelled tasks add no remaining cost. Weekly project allocations are not counted again.
+- Missing applicable rates or remaining estimates are flagged rather than silently valued at zero. Forecasts are available only for the current period. Workspace budgets require a budget for every project; workspace costs also include unlinked tasks. Amounts exclude tax and overhead.
 
 ### Run the parts separately
 
@@ -168,7 +181,7 @@ python backend/run_scheduler.py                             # notification worke
 
 ### Demo data
 
-The demo data adds 3 workspaces, 20 users and about 1,000 tasks with assignments, risks, dependencies, comments, effort logs and capacity. It only loads into an empty database:
+The demo data adds 3 workspaces, 20 users and about 1,000 tasks with assignments, risks, dependencies, comments, dated effort logs, capacity, project allocations, NOK hourly rates and budgets. It refuses to overwrite an existing demo dataset:
 
 ```bash
 python backend/scripts/seed_demo_data.py
@@ -176,9 +189,19 @@ python backend/scripts/seed_demo_data.py
 
 Options: `--tasks 500` sets the number of tasks, `--seed 42` gives different random data, and `--member-email you@example.com` adds your existing account as Administrator in every demo workspace.
 
+The standard dataset supports the new project and Capacity views without entering financial setup manually:
+
+- Every working member has a randomized current hourly price of **NOK 950–1,700**, a historical rate, and a scheduled next-quarter rate (also within that range). Future rates do not affect today's forecast. Current prices are displayed in the **Employee hourly prices** table in Capacity, with an edit action per employee.
+- Every project has a budget and resource allocations. Employees split weekly allocations across two projects, with both spare capacity and over-allocation examples. Ava's administrative capacity is deliberately left unallocated.
+- Time entries have explicit work dates across past months and the current week; some are entered two days after the work was done.
+- The four projects in each workspace demonstrate **healthy headroom**, **forecast over budget** (actual still below budget), **already overspent**, and **near budget limit**, in their definition order. In Northwind these are ERP Upgrade 2027, Office Relocation Oslo, Customer Portal Refresh and Year-End Close.
+- The generator prints each project's budget, actual cost and forecast for checking the UI. Budgets are constructed from the sample effort/cost data to demonstrate these scenarios, not to represent independent business estimates. The default 1,000-task dataset fills all scenarios; very small `--tasks` values may leave projects empty.
+
+Administrators and Managers see an always-visible **Project budgets and forecasts** table on Projects and Capacity, including editable project budgets, actual spend, forecast at completion, forecast headroom and budget status. These financial figures are never added to public project responses or exposed to Standard Users/Readers.
+
 Every demo user signs in as `<first.last>@daymark.example` with the password `DemoPass123!`. For example, `ava.lindqvist@daymark.example` is an Administrator in all three workspaces.
 
-To start over, stop the app and delete `backend/tasks.db` (and `backend/tasks.db-*`), then seed again.
+To start over, back up the existing database first with `python backend/scripts/backup_database.py`. Seed a fresh database using a different `DATABASE_URL`, validate it, then use `backend/scripts/restore_database.py --backup <new-database-path> --confirm-overwrite` to replace the intended local database. Stop the app before a manual restore, verify the target `DATABASE_URL`, then restart and sign in again. Do not remove database files while the app is running.
 
 ---
 

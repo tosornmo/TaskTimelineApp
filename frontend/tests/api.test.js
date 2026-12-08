@@ -109,6 +109,7 @@ test("UC-23: project resource requests are scoped and surface validation failure
   assert.deepEqual(await api.saveProjectResource(7, 4, { weekly_hours: 6.5 }), {
     project_id: 7, user_id: 4, weekly_hours: 6.5,
   });
+
   const [path, options] = fetch.mock.calls[0].arguments;
   assert.equal(path, "/api/projects/7/resources/4");
   assert.equal(options.method, "PUT");
@@ -122,4 +123,27 @@ test("UC-23: project resource requests are scoped and surface validation failure
   assert.equal(await api.deleteProjectResource(7, 4), null);
   assert.equal(fetch.mock.calls[2].arguments[0], "/api/projects/7/resources/4");
   assert.equal(fetch.mock.calls[2].arguments[1].method, "DELETE");
+});
+
+test("planning requests preserve dates, money precision, filters and correction errors", async (t) => {
+  browser(t, { "daymark-token": "test-token" });
+  const fetch = t.mock.method(globalThis, "fetch", async () => jsonResponse({ saved: true }));
+  await api.saveCostRate(2, 8, { effective_from: "2026-03-01", hourly_cost: "1234.56" });
+  await api.saveBudget(9, { amount: "99999.99" });
+  await api.timeEntries(2, { from_date: "2026-03-01", to_date: "2026-03-31", employee_id: 8, offset: 100 });
+  await api.spending(2, { anchor: "2026-03-15", period: "quarter", project_id: 9 });
+  const calls = fetch.mock.calls.map((call) => call.arguments);
+  assert.equal(calls[0][0], "/api/teams/2/cost-rates/8");
+  assert.equal(calls[0][1].method, "PUT");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { effective_from: "2026-03-01", hourly_cost: "1234.56" });
+  assert.equal(calls[1][0], "/api/projects/9/budget");
+  assert.deepEqual(JSON.parse(calls[1][1].body), { amount: "99999.99" });
+  assert.equal(calls[2][0], "/api/teams/2/time-entries?from_date=2026-03-01&to_date=2026-03-31&employee_id=8&offset=100");
+  assert.equal(calls[3][0], "/api/teams/2/spending?anchor=2026-03-15&period=quarter&project_id=9");
+  fetch.mock.mockImplementation(async () => jsonResponse({ detail: [{ msg: "Work date cannot be in the future." }] }, { status: 422 }));
+  await assert.rejects(api.correctTime(7, { hours: 2, work_date: "2099-01-01", note: "Correction" }), /Work date cannot be in the future/);
+  const correction = fetch.mock.calls[4].arguments;
+  assert.equal(correction[0], "/api/time-entries/7");
+  assert.equal(correction[1].method, "PATCH");
+  assert.deepEqual(JSON.parse(correction[1].body), { hours: 2, work_date: "2099-01-01", note: "Correction" });
 });

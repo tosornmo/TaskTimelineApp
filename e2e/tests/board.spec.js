@@ -107,13 +107,48 @@ test.describe("Task board", () => {
       await view.inpSearch.fill(prefix);
       const column = view.secColumn("Open");
       await expect(column.locator(".board-card"), "The filtered Open column should initially display 20 cards").toHaveCount(20);
-      await column.getByRole("button", { name: /Show more/ }).click();
+      await column.getByRole("button", { name: "Show more · 1 remaining", exact: true }).click();
       await expect(column.locator(".board-card"), "Show more should load the remaining card").toHaveCount(21);
     } finally {
       for (const id of createdIds) {
         const response = await request.delete(`/api/tasks/${id}`, { headers });
         expect(response.status(), "A pagination task should be deleted during cleanup").toBe(204);
       }
+    }
+  });
+
+  test("groups tasks into project swimlanes and keeps status moves within their project", async ({ page, request }) => {
+    const projectsResponse = await request.get(`/api/teams/${teamId}/projects`, { headers });
+    expect(projectsResponse.status()).toBe(200);
+    const [first, second] = await projectsResponse.json();
+    expect(first).toBeTruthy();
+    expect(second).toBeTruthy();
+    expect((await request.patch(`/api/tasks/${task.id}`, { headers, data: { project_id: first.id } })).status()).toBe(200);
+    const otherResponse = await request.post(`/api/tasks?team_id=${teamId}`, {
+      headers, data: { title: `${task.title} second project`, project_id: second.id, start_date: isoDate(0), due_date: isoDate(10) },
+    });
+    expect(otherResponse.status()).toBe(201);
+    const other = await otherResponse.json();
+    try {
+      await page.goto("/#board");
+      const view = board(page);
+      await view.inpSearch.fill(task.title);
+      await view.secProject(first.name).getByRole("button", { name: first.name, exact: true }).click();
+      await view.secProject(second.name).getByRole("button", { name: second.name, exact: true }).click();
+      await expect(view.secColumn("Open", first.name).locator(".board-card")).toHaveCount(1);
+      await expect(view.secColumn("Open", second.name).locator(".board-card")).toHaveCount(1);
+      await expect(view.secColumn("Open").locator(".board-card")).toHaveCount(0);
+      await expect(view.secProject(first.name).getByRole("button", { name: other.title, exact: true })).toHaveCount(0);
+      const card = view.cardTask(task.title);
+      await card.dragTo(view.secColumn("In Progress", second.name));
+      await expect(view.secColumn("Open", first.name).getByRole("button", { name: task.title, exact: true })).toBeVisible();
+      await card.dragTo(view.secColumn("In Progress", first.name));
+      await expect(view.secColumn("In Progress", first.name).getByRole("button", { name: task.title, exact: true })).toBeVisible();
+      const persisted = await (await request.get(`/api/tasks/${task.id}`, { headers })).json();
+      expect(persisted.project_id).toBe(first.id);
+      expect(persisted.status).toBe("In Progress");
+    } finally {
+      expect((await request.delete(`/api/tasks/${other.id}`, { headers })).status()).toBe(204);
     }
   });
 });

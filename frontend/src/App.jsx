@@ -33,6 +33,7 @@ import {
 } from "lucide-react";
 import { api } from "./api.js";
 import { allocatedHours, allocationExceeds, formatAllocation } from "./projectViewModel.js";
+import { TimeManagement, SpendingPlanning, ProjectFinancialOverview } from "./CapacityPlanning.jsx";
 import { createExcelWorkbookArchive } from "./reportExports.js";
 import {
   CLOSED_STATUSES,
@@ -616,7 +617,7 @@ function DepartmentModal({ department, onClose, onCreate, onRename, onDelete }) 
   );
 }
 
-function ProjectsView({ projects, departments, members, capacities, resources, configuration, metadataError, onRefresh, onCreateDepartment, onRenameDepartment, onDeleteDepartment, onSaveProject, onDeleteProject, onSaveResource, onDeleteResource }) {
+function ProjectsView({ teamId, projects, departments, members, capacities, resources, configuration, metadataError, onRefresh, onCreateDepartment, onRenameDepartment, onDeleteDepartment, onSaveProject, onDeleteProject, onSaveResource, onDeleteResource }) {
   const [section, setSection] = useState("projects");
   const [query, setQuery] = useState("");
   const [editor, setEditor] = useState(null);
@@ -651,13 +652,14 @@ function ProjectsView({ projects, departments, members, capacities, resources, c
         ))}
         {filtered.length === 0 && <div className="list-empty"><strong>{search ? "Nothing matches just yet." : `No ${section} yet.`}</strong><span>{search ? "Try a different search." : `Use the button above to create ${section === "projects" ? "a project" : "a department"}.`}</span></div>}
       </div>
+      {section === "projects" && <ProjectFinancialOverview teamId={teamId} projects={filtered} />}
       {editor?.type === "projects" && <ProjectManagerModal project={editor.item} departments={departments} members={members} capacities={capacities} resources={resources} configuration={configuration} onClose={() => setEditor(null)} onSaveProject={onSaveProject} onDeleteProject={onDeleteProject} onSaveResource={onSaveResource} onDeleteResource={onDeleteResource} />}
       {editor?.type === "departments" && <DepartmentModal department={editor.item} onClose={() => setEditor(null)} onCreate={onCreateDepartment} onRename={onRenameDepartment} onDelete={onDeleteDepartment} />}
     </section>
   );
 }
 
-function CapacityModal({ capacities, resources, onClose, onSave }) {
+function WorkspaceCapacity({ capacities, resources, onSave }) {
   const [values, setValues] = useState(() =>
     Object.fromEntries(capacities.map((item) => [item.user_id, String(item.weekly_capacity_hours)])),
   );
@@ -677,12 +679,8 @@ function CapacityModal({ capacities, resources, onClose, onSave }) {
   }
 
   return (
-    <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="task-modal capacity-modal" role="dialog" aria-modal="true" aria-labelledby="capacity-title">
-        <div className="modal-heading">
-          <div><span className="eyebrow">RESOURCE PLANNING</span><h2 id="capacity-title">Member capacity</h2></div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close capacity"><X size={18} /></button>
-        </div>
+      <section className="planning-section" aria-labelledby="capacity-title">
+        <h2 id="capacity-title">Member capacity</h2>
         <p className="workflow-status">Planned effort is divided across assigned members. Utilization over 100% indicates a capacity risk.</p>
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="capacity-list">
@@ -700,7 +698,6 @@ function CapacityModal({ capacities, resources, onClose, onSave }) {
           })}
         </div>
       </section>
-    </div>
   );
 }
 
@@ -767,6 +764,7 @@ function TaskModal({ task, members, projects, departments, user, configuration, 
   const [effortEntries, setEffortEntries] = useState([]);
   const [effortHours, setEffortHours] = useState("");
   const [effortNote, setEffortNote] = useState("");
+  const [effortDate, setEffortDate] = useState(todayString);
   const [closureApprovals, setClosureApprovals] = useState([]);
   const [approvalNote, setApprovalNote] = useState("");
   const [decisionNote, setDecisionNote] = useState("");
@@ -895,6 +893,7 @@ function TaskModal({ task, members, projects, departments, user, configuration, 
       const entry = await api.addTaskEffort(task.id, {
         hours: Number(effortHours),
         note: effortNote,
+        work_date: effortDate,
       });
       setEffortEntries((current) => [entry, ...current]);
       setEffortHours("");
@@ -1219,6 +1218,7 @@ function TaskModal({ task, members, projects, departments, user, configuration, 
               Estimated {task.estimated_effort_hours ?? "—"} h · Remaining {task.remaining_effort_hours ?? "—"} h · Logged {task.actual_effort_hours} h
             </p>
             <form className="effort-form" onSubmit={submitEffort}>
+              <input aria-label="Work date" type="date" value={effortDate} max={todayString} required disabled={!canEdit} onChange={(event) => setEffortDate(event.target.value)} />
               <input aria-label="Hours worked" type="number" min="0.25" max="24" step="0.25" value={effortHours} onChange={(event) => setEffortHours(event.target.value)} placeholder="Hours" required disabled={!canEdit} />
               <input aria-label="Work note" value={effortNote} onChange={(event) => setEffortNote(event.target.value)} placeholder="What did you work on?" maxLength={500} disabled={!canEdit} />
               <button className="button button-outline" disabled={!canEdit || workflowBusy}>{workflowBusy ? "Saving..." : "Log effort"}</button>
@@ -1226,7 +1226,7 @@ function TaskModal({ task, members, projects, departments, user, configuration, 
             <div className="effort-list">
               {effortEntries.map((entry) => (
                 <article className="effort-entry" key={entry.id}>
-                  <strong>{entry.hours} h · {entry.user_name}</strong>
+                  <strong>{entry.hours} h · {entry.user_name} · {entry.work_date}</strong>
                   <span>{entry.note || "Work logged"}</span>
                   <time>{new Date(entry.created_at).toLocaleString("en", { dateStyle: "medium", timeStyle: "short" })}</time>
                 </article>
@@ -1693,15 +1693,15 @@ function TasksView({ teamId, initialParams, members, projects, departments, conf
   );
 }
 
-function BoardColumn({ teamId, status, mine, query, refreshKey, dragged, busy, onDrag, onMove, onEdit, canEditTask }) {
+function BoardColumn({ teamId, projectId, status, mine, query, refreshKey, dragged, busy, onDrag, onMove, onEdit, canEditTask }) {
   const { items, total, loading, error, loadMore } = usePagedTasks(
     teamId,
-    { status, exact_status: "true", scope: "all", mine: mine ? "true" : "", q: query, sort: "due" },
+    { status, exact_status: "true", scope: "all", mine: mine ? "true" : "", q: query, sort: "due", ...(projectId === null ? { without_project: true } : { project_id: projectId }) },
     20,
     true,
     refreshKey,
   );
-  const canDrop = dragged && !busy && canMoveTask(dragged, status, canEditTask(dragged));
+  const canDrop = dragged && dragged.project_id === projectId && !busy && canMoveTask(dragged, status, canEditTask(dragged));
   return (
     <section
       className={`board-column${canDrop ? " board-drop-target" : ""}`}
@@ -1773,7 +1773,7 @@ function BoardColumn({ teamId, status, mine, query, refreshKey, dragged, busy, o
   );
 }
 
-function BoardView({ teamId, configuration, refreshKey, onEdit, canEditTask, onMove }) {
+function BoardView({ teamId, projects, configuration, refreshKey, onEdit, canEditTask, onMove }) {
   const [mine, setMine] = useState(false);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -1781,6 +1781,7 @@ function BoardView({ teamId, configuration, refreshKey, onEdit, canEditTask, onM
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [expanded, setExpanded] = useState({ unassigned: true });
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(query.trim()), 250);
@@ -1811,14 +1812,21 @@ function BoardView({ teamId, configuration, refreshKey, onEdit, canEditTask, onM
         </div>
         <label className="search-field tasks-search"><Search size={14} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title, people, project…" aria-label="Search board tasks" /></label>
       </div>
-      <p className="board-help">Drag a card or use its status menu to move it. Available moves follow the workspace workflow.</p>
+      <p className="board-help">Expand a project to manage its tasks. Drag between statuses within that project, or use a card's status menu. Change a task's project in its edit form.</p>
       {error && <p className="search-error" role="alert">{error}</p>}
       <p className="board-announcement" role="status">{message}</p>
-      <div className="board-columns" aria-label="Task board">
-        {configuration.lookups.statuses.map((status) => (
-          <BoardColumn key={JSON.stringify([status, mine, debouncedQuery, refreshKey])} teamId={teamId} status={status} mine={mine} query={debouncedQuery} refreshKey={refreshKey} dragged={dragged} busy={busy} onDrag={setDragged} onMove={moveTask} onEdit={onEdit} canEditTask={canEditTask} />
-        ))}
-      </div>
+      {[...projects, { id: null, name: "No project" }].map((project) => {
+        const key = project.id ?? "unassigned";
+        const open = Boolean(expanded[key]);
+        return <section className="board-swimlane" key={key} aria-label={`Project: ${project.name}`}>
+          <h2><button type="button" className="board-lane-toggle" aria-expanded={open} onClick={() => setExpanded((current) => ({ ...current, [key]: !current[key] }))}><ChevronDown size={16} className={open ? "" : "chevron-collapsed"} />{project.name}</button></h2>
+          {open && <div className="board-columns" aria-label={`${project.name} task board`}>
+            {configuration.lookups.statuses.map((status) => (
+              <BoardColumn key={JSON.stringify([status, mine, debouncedQuery, refreshKey])} teamId={teamId} projectId={project.id} status={status} mine={mine} query={debouncedQuery} refreshKey={refreshKey} dragged={dragged} busy={busy} onDrag={setDragged} onMove={moveTask} onEdit={onEdit} canEditTask={canEditTask} />
+            ))}
+          </div>}
+        </section>;
+      })}
     </section>
   );
 }
@@ -2736,6 +2744,7 @@ const VIEWS = {
   board: { label: "Board", icon: Columns3 },
   timeline: { label: "Timeline", icon: CalendarDays },
   projects: { label: "Projects", icon: Target },
+  capacity: { label: "Capacity", icon: Clock3 },
   reports: { label: "Reports", icon: Download },
 };
 
@@ -2770,7 +2779,7 @@ function Dashboard({ user, onSignOut }) {
   const [configuration, setConfiguration] = useState(DEFAULT_CONFIGURATION);
   const [configurationError, setConfigurationError] = useState("");
   const [configurationModalOpen, setConfigurationModalOpen] = useState(false);
-  const [capacityModalOpen, setCapacityModalOpen] = useState(false);
+  const [planningRevision, setPlanningRevision] = useState(0);
   const [auditModalOpen, setAuditModalOpen] = useState(false);
   const [auditEntries, setAuditEntries] = useState([]);
   const [deliveryHealth, setDeliveryHealth] = useState(null);
@@ -2911,7 +2920,6 @@ function Dashboard({ user, onSignOut }) {
     setProjectResources([]);
     setMetadataTeamId(null);
     setMetadataError("");
-    setCapacityModalOpen(false);
     api.teamMembers(currentTeam.id)
       .then((nextMembers) => { if (active) setMembers(nextMembers); })
       .catch((requestError) => { if (active) setError(requestError.message); });
@@ -3183,9 +3191,6 @@ function Dashboard({ user, onSignOut }) {
               </a>
             );
           })}
-          {["Administrator", "Manager"].includes(currentTeam?.role) && (
-            <button type="button" className="nav-item" disabled={metadataTeamId !== currentTeam?.id} onClick={() => setCapacityModalOpen(true)}><Clock3 size={16} /> Capacity</button>
-          )}
           {currentTeam?.role === "Administrator" && <button type="button" className="nav-item" onClick={() => setConfigurationModalOpen(true)}><Settings size={16} /> Configuration</button>}
           {currentTeam?.role === "Administrator" && <button type="button" className="nav-item" onClick={showAuditTrail}><ListFilter size={16} /> Audit trail</button>}
         </nav>
@@ -3225,7 +3230,7 @@ function Dashboard({ user, onSignOut }) {
           ) : (
             <section className="page-heading">
               <h1>{VIEWS[route.view].label}</h1>
-              {!["reports", "projects"].includes(route.view) && <button className="button button-primary" onClick={() => setModalTask(null)} disabled={!currentTeam || currentTeam.role === "Reader"}><Plus size={16} /> New task</button>}
+              {!["reports", "projects", "capacity"].includes(route.view) && <button className="button button-primary" onClick={() => setModalTask(null)} disabled={!currentTeam || currentTeam.role === "Reader"}><Plus size={16} /> New task</button>}
             </section>
           )}
           {error && <div className="app-error" role="alert"><span>{error}</span><button onClick={() => setError("")}><X size={15} /></button></div>}
@@ -3250,23 +3255,30 @@ function Dashboard({ user, onSignOut }) {
             <TimelineView key={currentTeam.id} teamId={currentTeam.id} refreshKey={refreshKey} onEdit={setModalTask} />
           )}
           {currentTeam && route.view === "board" && (
-            <BoardView key={currentTeam.id} teamId={currentTeam.id} configuration={configuration} refreshKey={refreshKey} onEdit={setModalTask} canEditTask={canEditTask} onMove={moveBoardTask} />
+            <BoardView key={currentTeam.id} teamId={currentTeam.id} projects={projects} configuration={configuration} refreshKey={refreshKey} onEdit={setModalTask} canEditTask={canEditTask} onMove={moveBoardTask} />
           )}
           {currentTeam && route.view === "projects" && (["Administrator", "Manager"].includes(currentTeam.role)
             ? metadataTeamId === currentTeam.id
-              ? <ProjectsView key={currentTeam.id} projects={projects} departments={departments} members={members} capacities={capacities} resources={projectResources} configuration={configuration} metadataError={metadataError} onRefresh={() => loadWorkspaceMetadata(currentTeam.id)} onCreateDepartment={createDepartment} onRenameDepartment={renameDepartment} onDeleteDepartment={deleteDepartment} onSaveProject={saveProject} onDeleteProject={deleteProject} onSaveResource={saveProjectResource} onDeleteResource={deleteProjectResource} />
+              ? <ProjectsView key={currentTeam.id} teamId={currentTeam.id} projects={projects} departments={departments} members={members} capacities={capacities} resources={projectResources} configuration={configuration} metadataError={metadataError} onRefresh={() => loadWorkspaceMetadata(currentTeam.id)} onCreateDepartment={createDepartment} onRenameDepartment={renameDepartment} onDeleteDepartment={deleteDepartment} onSaveProject={saveProject} onDeleteProject={deleteProject} onSaveResource={saveProjectResource} onDeleteResource={deleteProjectResource} />
               : metadataError ? <div className="app-error" role="alert"><span>Could not load projects and departments: {metadataError}</span><button type="button" onClick={() => loadWorkspaceMetadata(currentTeam.id)}>Retry</button></div> : <p>Loading projects and departments…</p>
             : <p>Only workspace administrators and managers can manage projects and departments.</p>)}
           {route.view === "reports" && (
-            <ReportsPanel report={report} loading={reportLoading} error={reportError} canManageCapacity={["Administrator", "Manager"].includes(currentTeam?.role)} onManageCapacity={() => setCapacityModalOpen(true)} />
+            <ReportsPanel report={report} loading={reportLoading} error={reportError} canManageCapacity={["Administrator", "Manager"].includes(currentTeam?.role)} onManageCapacity={() => navigate("capacity")} />
           )}
+          {currentTeam && route.view === "capacity" && <div key={currentTeam.id}>
+            {["Administrator", "Manager"].includes(currentTeam.role) && metadataTeamId === currentTeam.id && <>
+              <WorkspaceCapacity capacities={capacities} resources={projectResources} onSave={saveMemberCapacity} />
+              <SpendingPlanning teamId={currentTeam.id} members={members} projects={projects} revision={planningRevision + refreshKey} />
+            </>}
+            {metadataError && <p className="form-error" role="alert">{metadataError}</p>}
+            <TimeManagement teamId={currentTeam.id} members={members} userId={user.id} role={currentTeam.role} onChanged={() => { setPlanningRevision((value) => value + 1); loadWorkspaceMetadata(currentTeam.id); loadTasks(currentTeam.id); refreshReport(currentTeam.id); }} />
+          </div>}
           <footer className="page-footer"><span>One thing at a time.</span><span>DAYMARK <span className="footer-spark">✳</span></span></footer>
         </div>
       </main>
       {modalTask !== undefined && currentTeam && <TaskModal key={modalTask?.id || "new"} task={modalTask} members={members} projects={projects} departments={departments} user={user} configuration={configuration} canAssign={["Administrator", "Manager"].includes(currentTeam.role)} canApprove={["Administrator", "Manager"].includes(currentTeam.role)} canEdit={modalTask ? canEditTask(modalTask) : currentTeam.role !== "Reader"} onClose={() => setModalTask(undefined)} onSave={saveTask} onActivity={refreshAfterTaskActivity} />}
       {teamModalOpen && currentTeam && <TeamModal team={currentTeam} members={members} currentUserId={user.id} canManageMembers={currentTeam.role === "Administrator"} onClose={() => setTeamModalOpen(false)} onCreate={createTeam} onAdd={addTeamMember} onUpdateRole={updateTeamMemberRole} onRemove={removeTeamMember} />}
       {configurationModalOpen && currentTeam?.role === "Administrator" && <WorkspaceConfigurationModal configuration={configuration} deliveryHealth={deliveryHealth} onClose={() => setConfigurationModalOpen(false)} onSave={saveConfiguration} />}
-      {capacityModalOpen && currentTeam && metadataTeamId === currentTeam.id && ["Administrator", "Manager"].includes(currentTeam.role) && <CapacityModal key={currentTeam.id} capacities={capacities} resources={projectResources} onClose={() => setCapacityModalOpen(false)} onSave={saveMemberCapacity} />}
       {auditModalOpen && <AuditModal entries={auditEntries} onClose={() => setAuditModalOpen(false)} />}
     </div>
   );

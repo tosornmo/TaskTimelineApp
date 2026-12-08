@@ -22,9 +22,9 @@ All factories below come from `../support/objects.js` when imported by a test in
 | Factory | Useful objects |
 | --- | --- |
 | `auth(page)` | `inpEmail`, `inpPassword`, `inpName`, `btnSignIn`, `btnRegister`, `btnCreateAccount`, `btnLoginMode`, `msgError` |
-| `shell(page)` | `selWorkspace`, `btnWorkspace`, `lnkOverview`, `lnkTasks`, `lnkBoard`, `lnkTimeline`, `lnkReports`, `btnProjects`, `btnCapacity`, `btnConfig`, `btnAudit`, `btnSignOut`, `btnNewTask`, `btnNotifications`, `msgError` |
+| `shell(page)` | `selWorkspace`, `btnWorkspace`, `lnkOverview`, `lnkTasks`, `lnkBoard`, `lnkTimeline`, `lnkReports`, `btnProjects`, `lnkCapacity`, `btnConfig`, `btnAudit`, `btnSignOut`, `btnNewTask`, `btnNotifications`, `msgError` |
 | `overview(page)` | `sec`, `secSummary` |
-| `board(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `secColumn(status)`, `cardTask(title)`, `selStatus(title)`, `msgError`, `msgStatus` |
+| `board(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `secProject(name)`, `secColumn(status, project = "No project")`, `cardTask(title)`, `selStatus(title)`, `msgError`, `msgStatus` |
 | `tasks(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `btnFilters`, `dlgFilters`, `filter(label)`, `btnFilterDone`, `selSort`, `selSavedView`, `btnSaveView`, `inpViewName`, `btnSave`, `btnDeleteView`, `tabScope(name)`, `rowTask(title)`, `msgError` |
 | `taskRow(row, title)` | `row`, `btnOpen`, `btnDelete`, `btnComplete`, `btnReopen`, `txtStatus`, `txtPriority` |
 | `taskDialog(page, mode)` | `dlg`, `field(label)`, `inpTitle`, `inpDetails`, `inpStart`, `inpDue`, `selStatus`, `selPriority`, `inpResponsible`, `inpCategory`, `selProject`, `selDepartment`, `inpProgram`, `inpEstimate`, `inpRemaining`, `selType`, `selRisk`, `selRiskCategory`, `selImpact`, `selProbability`, `selRiskOwner`, `inpMitigation`, `inpProgress`, `chkAssignee(name)`, `selAssigneeRole(name)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |
@@ -35,12 +35,14 @@ All factories below come from `../support/objects.js` when imported by a test in
 | `projectsPage(page)` | `tabProjects`, `tabDepartments`, `inpSearchProjects`, `inpSearchDepartments`, `btnNewProject`, `btnNewDepartment`, `row(name)`, `txtEmpty` |
 | `projectsDialog(page)` | `dlg`, `btnClose`, `field(label)` (project form), `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
 | `departmentDialog(page, mode)` | `dlg`, `inpName`, `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
-| `capacityDialog(page)` | `dlg`, `btnClose`, `rowMember(name)`, `inpHours(row)`, `btnSave(row)`, `msgError` |
+| `capacityPage(page)` | `dlg` (member capacity region, not a dialog), `rowMember(name)`, `inpHours(row)`, `btnSave(row)`, `msgError` |
 | `configDialog(page)` | `dlg`, `field(label)`, `chk(label)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |
 | `auditDialog(page)` | `dlg`, `btnClose`, `rowEvent` |
 | `notifications(page)` | `sec`, `btnMarkAll`, `btnNotification(text)`, `msgError` |
 
 `taskDialog(page, "new")` targets the creation dialog; omit the mode or use `"edit"` for an existing task. The edit-only sections are not present when creating a task. `taskRow` receives the locator returned by `tasks(page).rowTask(title)`, not a page. Report names include `Overview`, `Task status`, `Completion`, `Resource utilization`, `Risk`, and `SLA`.
+
+`capacity-planning.spec.js` exercises the dedicated Capacity route, effective-dated NOK rates, budgets, dated task logging, independent time corrections, weekly/monthly/quarterly burndown, persistence, employee-only time access and rejected corrections. Project-board tests expand swimlanes before accessing their status columns and reject cross-project dragging. Run visibly with `npx playwright test --headed`.
 
 ## Create a simple test flow
 

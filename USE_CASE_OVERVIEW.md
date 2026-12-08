@@ -206,22 +206,64 @@ Set a member's workspace weekly capacity in Capacity. In the project form and Ca
 
 - **Status: Available** for current workspace members and weekly hours. This is a current allocation comparison, not time-phased forecasting; it does not combine project allocations with task effort or change the task-utilization percentage.
 
+### Employee time, financial planning and project context
+
+**UC-25 — Manage employee time on the Capacity page**
+
+**Actors:** Standard user, Manager, Administrator; Reader (view own entries only). **Requirements:** 4.1, 4.2, 9, 11.
+
+Navigate directly to Capacity without opening a dialog. Log new time in the existing task form with a work date no later than today. Filter dated entries by date range; managers may additionally select an employee. Correct hours, work date and note, preserving before/after details in task and immutable audit history. Standard users can correct only their own entries; Readers cannot correct entries. Reject outsiders, invalid hours, future dates, reversed or overlong date ranges and unauthorized corrections.
+
+- **Status: Available.** Lists use 100-entry pages and ranges of at most 366 days. Legacy logs use creation dates. Last-seven-day capacity actuals use work dates. Corrections do not change remaining effort: re-estimate separately in the task. New time logging retains automatic remaining-effort reduction.
+
+**UC-26 — Manage effective-dated employee hourly costs**
+
+**Actors:** Administrator, Manager. **Requirements:** 4, 9, 11.
+
+View current prices in the always-visible Employee hourly prices table on Capacity. Select an employee's edit action, effective date and nonnegative NOK hourly cost with at most two decimal places. Save or update the rate for that date and inspect rate history. Cost each time entry using the employee rate effective on its work date. Backdated rate edits intentionally reprice historical costs; preserve an audit trail. Deny financial endpoints and controls to other roles and outsiders. Seeded current, historical and future prices stay within NOK 950–1,700.
+
+- **Status: Available.** Rates are workspace-specific; prior rates remain after membership removal. No payroll, tax, multi-currency conversion or compensation integration is implied.
+
+**UC-27 — Budget projects and inspect spending burndown**
+
+**Actors:** Administrator, Manager. **Requirements:** 4, 6, 9.
+
+Save a nonnegative lifetime project budget in NOK. See editable budgets, actual spending, forecast at completion, forecast headroom and budget status in the always-visible Project budgets and forecasts table on Projects and Capacity. Select project/workspace, calendar week/month/quarter and an anchor date for detailed burndown. View period spending, cumulative actual spending and daily remaining-budget burndown, with an accessible daily table. Persist and audit budget changes. Flag missing rates; never display incomplete totals as zero.
+
+- **Status: Available.** Workspace budget is the sum only when every project is budgeted. Workspace spending also includes unlinked tasks. Budget remaining is cumulative, not reset at period boundaries. Spending excludes tax and overhead.
+
+**UC-28 — Forecast spending at completion**
+
+**Actors:** Administrator, Manager. **Requirements:** 4, 6.
+
+For the current reporting period, add actual spending to the cost of remaining active task effort. Split remaining hours equally among non-Observer assignees at today's workspace cost rates; exclude finished/cancelled tasks and do not double count weekly allocations. Show an incomplete forecast when rates, assignments or remaining estimates are missing.
+
+- **Status: Available** as an effort-based cost forecast, not an earned-value or scheduled cash-flow model. Past/future periods have no forecast; changes to remaining effort must be explicitly estimated on the task.
+
+**UC-29 — Control Kanban tasks in project swimlanes**
+
+**Actors:** All workspace members; editing subject to existing task permissions. **Requirements:** 3.2, 6, 10, 15.
+
+Expand a project's swimlane to see its status columns, open tasks, search or filter to personal work, and page within each column. Include unlinked tasks in No project. Drag to another status within the same project or use the status menu; enforce workflow and permissions and show rejected moves without relocating the task. Reassign projects through the task editor, not cross-project dragging.
+
+- **Status: Available.** Project lanes load cards only when expanded; No project starts expanded. Empty projects remain visible. Legacy text-only project names are unlinked and appear in No project.
+
 ## Requirements coverage map
 
 | Specification section | Use cases | Review emphasis |
 | --- | --- | --- |
-| 1–2 Purpose and objectives | UC-01–24 | Confirm intended organizational scope and management outcomes. |
+| 1–2 Purpose and objectives | UC-01–29 | Confirm intended organizational scope and management outcomes. |
 | 3.1 Task creation | UC-02–04, UC-20–22 | Mandatory fields, Draft rules, optional fields, project structure and creation speed. |
 | 3.2 Task management | UC-05–06 | Status lifecycle, changes, attachments and history. |
 | 3.3 Assignment | UC-04, UC-13 | Assignment roles, permissions, history and notifications. |
 | 3.4 Dependencies | UC-06–07 | Semantics, invalid closure and conflicts. |
 | 3.5 Follow-up | UC-05, UC-13, UC-15 | Action logs, progress reports, escalations and history. |
-| 4 Progress and metrics | UC-05, UC-08, UC-11–12, UC-23–24 | Finish dates, effort, project allocation, capacity and metric definitions. |
+| 4 Progress and metrics | UC-05, UC-08, UC-11–12, UC-23–28 | Finish dates, dated effort, project allocation, cost rates, budgets and forecasts. |
 | 5 Risk management | UC-08, UC-10–12, UC-21, UC-23–24 | Task/project risk and capacity indicators. |
-| 6 Dashboard and reporting | UC-11–12 | Audiences, scope, standard reports and exports. |
+| 6 Dashboard and reporting | UC-11–12, UC-27–29 | Audiences, project context, spending periods, standard reports and exports. |
 | 7 Notifications | UC-13–14 | Events, channels, intervals, templates and distribution groups. |
 | 8 Configuration | UC-06, UC-14 | Lookups, workflow, approvals and escalations. |
-| 9 User management | UC-01–02, UC-04, UC-20–23 | Roles, project resource membership and administration permissions. |
+| 9 User management | UC-01–02, UC-04, UC-20–27 | Roles, employee time privacy, financial access and administration permissions. |
 | 10 Search and filtering | UC-09, UC-20 | Required filters, full text and saved views. |
 | 11 Audit and compliance | UC-15 | Event coverage, immutability and retention. |
 | 12 Security | UC-01, UC-15–17 | Local access, RBAC, encryption; identity federation and MFA deferred. |
@@ -257,9 +299,14 @@ These are representative checks, not acceptance sign-off or a claim that every v
 | UC-19 | None | Deferred; no AI feature is asserted by these tests. |
 | UC-20 | Playwright `object-repository.spec.js` project list, empty/search and reader scenarios; API `test_project_structure_validation_and_deletion_preserves_tasks` | Cross-workspace UI switching is not explicitly tested. |
 | UC-21–22 | API `test_project_structure_validation_and_deletion_preserves_tasks`, `test_project_and_department_management_permissions_and_duplicate_edit`; Playwright `object-repository.spec.js` | Not every risk field and role combination is exercised in the UI. |
-| UC-23–24 | API `test_project_resource_allocations_and_workspace_membership`, `test_capacity_effort_and_project_allocations_are_separate`; frontend `projectViewModel.test.js`, `api.test.js`; Playwright project resource workflow | Time-phased allocation and forecasting are not implemented. |
+| UC-23–24 | API `test_project_resource_allocations_and_workspace_membership`, `test_capacity_effort_and_project_allocations_are_separate`; frontend `projectViewModel.test.js`, `api.test.js`; Playwright project resource workflow | Time-phased allocations are not implemented; effort-based cost forecasting is separate (UC-28). |
+| UC-25 | API `test_dated_costs_budgets_forecast_and_time_corrections`, `test_planning_permissions_validation_and_missing_data`, `test_time_cost_migration_upgrades_existing_database`; Playwright `capacity-planning.spec.js` | Concurrent corrections and payroll approval workflows are not covered. |
+| UC-26–28 | API dated-cost, missing-data, period-boundary and demo-seed reconciliation tests; frontend `api.test.js`; Playwright dated rate, budget, correction, period-selection, financial privacy and seeded project forecast workflows | No PostgreSQL acceptance or measured load targets; forecast is not a time-phased cash-flow model. |
+| UC-29 | API `test_board_project_filters_keep_unlinked_tasks_separate`; Playwright project swimlane isolation, status movement, paging and Reader tests | Large-project-count performance and cross-workspace switching still need measured acceptance. |
 
 ## Decisions for the next revision
+
+The standard demo dataset includes historical/current/scheduled NOK rates, dated and backdated-entry time logs, all-project budgets and member allocations. Each workspace demonstrates healthy headroom, forecast overrun, actual overspend and near-limit projects. Seeded metric reconciliation verifies complete forecasts and cumulative burndown for week/month/quarter views; the browser smoke test checks real seeded project forecasts and resource lists. These are illustrative scenarios, not load-test or production financial evidence.
 
 1. **Task rules:** Which fields are mandatory for Draft versus active tasks? Must an Owner and Responsible user always be assigned, and who may assign them?
 2. **Access:** What can each workspace role and task assignment role do? Is management visibility limited to one workspace or shared across workspaces?

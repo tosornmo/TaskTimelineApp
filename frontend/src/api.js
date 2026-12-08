@@ -20,7 +20,8 @@ async function request(path, options = {}) {
       localStorage.removeItem("daymark-user");
       window.dispatchEvent(new Event("daymark:unauthorized"));
     }
-    throw new Error(body.detail || "Something went wrong. Please try again.");
+    const detail = Array.isArray(body.detail) ? body.detail.map((error) => error.msg).join("; ") : body.detail;
+    throw new Error(detail || "Something went wrong. Please try again.");
   }
 
   if (response.status === 204) return null;
@@ -92,6 +93,11 @@ export const api = {
   deleteProjectResource: (projectId, userId) =>
     request(`/projects/${projectId}/resources/${userId}`, { method: "DELETE" }),
   teamCapacity: (teamId) => request(`/teams/${teamId}/capacity`),
+  timeEntries: (teamId, filters) => request(`/teams/${teamId}/time-entries?${new URLSearchParams(filters)}`),
+  correctTime: (entryId, payload) => request(`/time-entries/${entryId}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  spending: (teamId, filters) => request(`/teams/${teamId}/spending?${new URLSearchParams(filters)}`),
+  saveCostRate: (teamId, userId, payload) => request(`/teams/${teamId}/cost-rates/${userId}`, { method: "PUT", body: JSON.stringify(payload) }),
+  saveBudget: (projectId, payload) => request(`/projects/${projectId}/budget`, { method: "PUT", body: JSON.stringify(payload) }),
   updateMemberCapacity: (teamId, userId, payload) =>
     request(`/teams/${teamId}/members/${userId}/capacity`, {
       method: "PUT",

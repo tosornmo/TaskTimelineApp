@@ -1437,7 +1437,7 @@ def list_team_capacity(
             share = task.remaining_effort_hours / len(assignee_ids)
             for assignee_id in assignee_ids:
                 planned_by_user[assignee_id] += share
-    week_start = datetime.utcnow() - timedelta(days=7)
+    week_start = date.today() - timedelta(days=6)
     actual_by_user = dict(
         db.query(
             models.TaskEffortEntry.user_id,
@@ -1446,7 +1446,7 @@ def list_team_capacity(
         .join(models.Task, models.Task.id == models.TaskEffortEntry.task_id)
         .filter(
             models.Task.team_id == team_id,
-            models.TaskEffortEntry.created_at >= week_start,
+            func.coalesce(models.TaskEffortEntry.work_date, func.date(models.TaskEffortEntry.created_at)) >= week_start,
         )
         .group_by(models.TaskEffortEntry.user_id)
         .all()
@@ -2048,6 +2048,7 @@ def build_task_query(
     category=None,
     project=None,
     project_id=None,
+    without_project=False,
     department_id=None,
     risk_level=None,
     task_type=None,
@@ -2123,6 +2124,10 @@ def build_task_query(
             query = query.filter(getattr(models.Task, field) == value)
     if project_id is not None:
         query = query.filter(models.Task.project_id == project_id)
+    if without_project:
+        if project_id is not None:
+            raise HTTPException(status_code=422, detail="Choose a project or tasks without a project, not both.")
+        query = query.filter(models.Task.project_id.is_(None))
     if department_id is not None:
         query = query.filter(models.Task.department_id == department_id)
     if due_from:
@@ -2201,6 +2206,7 @@ def task_filter_params(
     category: Optional[str] = None,
     project: Optional[str] = None,
     project_id: Optional[int] = None,
+    without_project: bool = False,
     department_id: Optional[int] = None,
     risk_level: Optional[str] = None,
     task_type: Optional[str] = None,
@@ -2221,6 +2227,7 @@ def task_filter_params(
         "category": category,
         "project": project,
         "project_id": project_id,
+        "without_project": without_project,
         "department_id": department_id,
         "risk_level": risk_level,
         "task_type": task_type,
@@ -2634,7 +2641,7 @@ def get_task_management_report(
             allocation = task.remaining_effort_hours / len(assignee_ids)
             for assignee_id in assignee_ids:
                 planned_effort_by_user[assignee_id] += allocation
-    week_start = datetime.utcnow() - timedelta(days=7)
+    week_start = date.today() - timedelta(days=6)
     actual_effort_by_user = dict(
         db.query(
             models.TaskEffortEntry.user_id,
@@ -2643,7 +2650,7 @@ def get_task_management_report(
         .join(models.Task, models.Task.id == models.TaskEffortEntry.task_id)
         .filter(
             models.Task.team_id == team_id,
-            models.TaskEffortEntry.created_at >= week_start,
+            func.coalesce(models.TaskEffortEntry.work_date, func.date(models.TaskEffortEntry.created_at)) >= week_start,
         )
         .group_by(models.TaskEffortEntry.user_id)
         .all()
@@ -3237,6 +3244,7 @@ def list_task_effort(
             "hours": entry.hours,
             "note": entry.note,
             "created_at": entry.created_at,
+            "work_date": entry.work_date or entry.created_at.date(),
         }
         for entry in entries
     ]
@@ -3259,6 +3267,7 @@ def add_task_effort(
         user_id=user.id,
         hours=payload.hours,
         note=payload.note,
+        work_date=payload.work_date or date.today(),
     )
     db.add(entry)
     if task.remaining_effort_hours is not None:
@@ -3283,6 +3292,7 @@ def add_task_effort(
         "hours": entry.hours,
         "note": entry.note,
         "created_at": entry.created_at,
+        "work_date": entry.work_date or entry.created_at.date(),
     }
 
 
@@ -3605,3 +3615,8 @@ def delete_task(
     db.delete(task)
     db.commit()
     return Response(status_code=204)
+
+
+from .planning import register_routes
+
+register_routes(app)
