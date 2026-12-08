@@ -2,6 +2,8 @@
 
 Daymark is a task management app for teams. It covers tasks, workflows, assignments, dependencies, effort and capacity, risks, notifications, reports, and an immutable audit trail.
 
+For an actor-based requirements review and revision checklist, see the [use case overview](USE_CASE_OVERVIEW.md).
+
 | Part | Technology | Location |
 | --- | --- | --- |
 | Frontend | React 18, Vite | `frontend/` |
