@@ -101,3 +101,25 @@ test("deleting a task handles an empty 204 response", async (t) => {
   assert.equal(fetch.mock.calls[0].arguments[0], "/api/tasks/42");
   assert.equal(fetch.mock.calls[0].arguments[1].method, "DELETE");
 });
+
+test("UC-23: project resource requests are scoped and surface validation failures", async (t) => {
+  browser(t, { "daymark-token": "test-token" });
+  const fetch = t.mock.method(globalThis, "fetch", async () =>
+    jsonResponse({ project_id: 7, user_id: 4, weekly_hours: 6.5 }));
+  assert.deepEqual(await api.saveProjectResource(7, 4, { weekly_hours: 6.5 }), {
+    project_id: 7, user_id: 4, weekly_hours: 6.5,
+  });
+  const [path, options] = fetch.mock.calls[0].arguments;
+  assert.equal(path, "/api/projects/7/resources/4");
+  assert.equal(options.method, "PUT");
+  assert.equal(options.headers.Authorization, "Bearer test-token");
+  assert.deepEqual(JSON.parse(options.body), { weekly_hours: 6.5 });
+
+  fetch.mock.mockImplementation(async () =>
+    jsonResponse({ detail: "Choose a member of this workspace." }, { status: 422 }));
+  await assert.rejects(api.saveProjectResource(7, 9, { weekly_hours: 1 }), /Choose a member of this workspace/);
+  fetch.mock.mockImplementation(async () => new Response(null, { status: 204 }));
+  assert.equal(await api.deleteProjectResource(7, 4), null);
+  assert.equal(fetch.mock.calls[2].arguments[0], "/api/projects/7/resources/4");
+  assert.equal(fetch.mock.calls[2].arguments[1].method, "DELETE");
+});

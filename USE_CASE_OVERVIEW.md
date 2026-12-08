@@ -230,6 +230,35 @@ Set a member's workspace weekly capacity in Capacity. In the project form and Ca
 | 15 Future features | UC-18–19 | Existing board/timeline versus future scope. |
 | 16 Suggested architecture | UC-16–17 | Assess hosting, identity, monitoring and reporting technology choices separately from business outcomes. |
 
+## Automated test traceability
+
+These are representative checks, not acceptance sign-off or a claim that every variation is covered. Run the suites described in [README.md](README.md#6-test). The API tests use an isolated SQLite database; browser tests use the isolated demo database.
+
+| Use case | Automated evidence | Important remaining gaps |
+| --- | --- | --- |
+| UC-01 | API `test_registration_login_and_private_tasks`, `test_requires_authentication_for_task_data`; Playwright `auth.setup.js` | Federation and MFA deferred; deployment security not proven. |
+| UC-02 | API `test_team_membership_assignment_and_reader_permissions`; Playwright `object-repository.spec.js` | Invitation workflow and agreed role policy remain open. |
+| UC-03 | API `test_rejects_bad_dates_and_duplicate_email`, `test_team_membership_assignment_and_reader_permissions`; Playwright `task-lifecycle.spec.js` | Draft validation decisions and missing task fields are not covered. |
+| UC-04 | API `test_team_membership_assignment_and_reader_permissions`, `test_risk_fields_and_in_app_notifications`; Playwright `task-lifecycle.spec.js` | Assignment-role policy and all recipient combinations need agreement. |
+| UC-05 | API `test_task_metadata_comments_and_history_are_private`; Playwright `task-lifecycle.spec.js` | Attachments and separate escalation records are not implemented. |
+| UC-06 | API `test_dependency_rules_cycles_and_status_transitions`, `test_manager_approval_required_to_close_task`, `test_closure_rejection_prevents_self_approval_and_allows_resubmission`, `test_admin_configuration_controls_lookups_and_workflow`; Playwright `board.spec.js` | Not every workflow transition or policy permutation is tested. |
+| UC-07 | API `test_dependency_rules_cycles_and_status_transitions` | Additional scheduling semantics require agreement. |
+| UC-08 | API `test_projects_effort_capacity_and_immutable_audit`, `test_capacity_effort_and_project_allocations_are_separate`; Playwright `task-lifecycle.spec.js` | Historical capacity and explicit actual finish dates remain open. |
+| UC-09 | API `test_server_search_filters_and_user_saved_views`; Playwright `object-repository.spec.js` saved-view scenario | Not every filter and combination is covered in the UI. |
+| UC-10 | API `test_risk_fields_and_in_app_notifications`, `test_projects_effort_capacity_and_immutable_audit` | Automated indicators versus formal risk records need agreement. |
+| UC-11 | API `test_team_reports_include_metrics_workload_and_team_scoped_tasks`, `test_task_paging_scopes_summary_and_activity`; Playwright overview control check | Dashboard drill-downs, audiences and all metrics are not fully tested. |
+| UC-12 | API `test_team_reports_include_metrics_workload_and_team_scoped_tasks`; frontend `reportExports.test.js`; Playwright report controls | Actual print/PDF output and all report definitions remain unverified. |
+| UC-13 | API `test_risk_fields_and_in_app_notifications`, `test_scheduled_reminders_are_idempotent_and_queue_external_delivery` | Live SMTP/Teams delivery and operational reliability are not tested. |
+| UC-14 | API `test_admin_configuration_controls_lookups_and_workflow`; Playwright configuration control check | Broader policy and configuration permutations remain open. |
+| UC-15 | API `test_projects_effort_capacity_and_immutable_audit`, `test_task_metadata_comments_and_history_are_private` | Complete event coverage and retention are not established. |
+| UC-16 | API task and report tests; frontend `api.test.js` | External business-system integrations and production authentication contracts remain unverified. |
+| UC-17 | API `test_legacy_task_database_migrates_risk_fields`, `test_project_resource_migration_upgrades_existing_database` | No evidence here for performance targets, 100 concurrent users, TLS, backups, restore drills or PostgreSQL deployment. |
+| UC-18 | Playwright `board.spec.js`; frontend `taskViewModel.test.js` timeline cases | Gantt acceptance, templates, recurrence and dedicated mobile support are not established. |
+| UC-19 | None | Deferred; no AI feature is asserted by these tests. |
+| UC-20 | Playwright `object-repository.spec.js` project list, empty/search and reader scenarios; API `test_project_structure_validation_and_deletion_preserves_tasks` | Cross-workspace UI switching is not explicitly tested. |
+| UC-21–22 | API `test_project_structure_validation_and_deletion_preserves_tasks`, `test_project_and_department_management_permissions_and_duplicate_edit`; Playwright `object-repository.spec.js` | Not every risk field and role combination is exercised in the UI. |
+| UC-23–24 | API `test_project_resource_allocations_and_workspace_membership`, `test_capacity_effort_and_project_allocations_are_separate`; frontend `projectViewModel.test.js`, `api.test.js`; Playwright project resource workflow | Time-phased allocation and forecasting are not implemented. |
+
 ## Decisions for the next revision
 
 1. **Task rules:** Which fields are mandatory for Draft versus active tasks? Must an Owner and Responsible user always be assigned, and who may assign them?

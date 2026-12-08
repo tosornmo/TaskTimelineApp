@@ -1290,6 +1290,117 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/projects/{}".format(project_id), headers=admin_headers).status_code, 204)
         self.assertEqual(self.client.get(listing, headers=admin_headers).json(), [])
 
+    def test_project_structure_validation_and_deletion_preserves_tasks(self):
+        """UC-20–22: scope project structure, reject invalid links and preserve tasks on deletion."""
+        admin = {"Authorization": "Bearer {}".format(self.register("structure-owner@example.com"))}
+        outsider = {"Authorization": "Bearer {}".format(self.register("structure-other@example.com"))}
+        team = self.client.get("/api/teams", headers=admin).json()[0]["id"]
+        other_team = self.client.get("/api/teams", headers=outsider).json()[0]["id"]
+        other_user = self.client.get("/api/auth/me", headers=outsider).json()["id"]
+        departments = "/api/teams/{}/departments".format(team)
+        projects = "/api/teams/{}/projects".format(team)
+        foreign_department = self.client.post(
+            "/api/teams/{}/departments".format(other_team), headers=outsider, json={"name": "Other"},
+        )
+        self.assertEqual(foreign_department.status_code, 201, foreign_department.text)
+        for name in ("Delivery", "Support"):
+            response = self.client.post(departments, headers=admin, json={"name": name})
+            self.assertEqual(response.status_code, 201, response.text)
+        department_list = self.client.get(departments, headers=admin).json()
+        department_id, support_id = [item["id"] for item in department_list]
+        for name, expected in (("  ", 422), ("Delivery", 409)):
+            self.assertEqual(self.client.post(departments, headers=admin, json={"name": name}).status_code, expected)
+        duplicate = self.client.patch(
+            "/api/departments/{}".format(support_id), headers=admin, json={"name": "Delivery"},
+        )
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        self.assertEqual([item["name"] for item in self.client.get(departments, headers=admin).json()], ["Delivery", "Support"])
+        for values in (
+            {"department_id": foreign_department.json()["id"]},
+            {"risk_owner_id": other_user},
+            {"risk_level": "Unconfigured"},
+        ):
+            response = self.client.post(projects, headers=admin, json={"name": "Invalid", **values})
+            self.assertEqual(response.status_code, 422, response.text)
+        created = self.client.post(
+            projects, headers=admin, json={"name": "Launch", "department_id": department_id},
+        )
+        self.assertEqual(created.status_code, 201, created.text)
+        project_id = created.json()["id"]
+        self.assertEqual(self.client.post(projects, headers=admin, json={"name": "Launch"}).status_code, 409)
+        self.assertEqual(self.client.get(projects, headers=outsider).status_code, 404)
+        self.assertEqual(self.client.delete("/api/projects/{}".format(project_id), headers=outsider).status_code, 404)
+        task = self.client.post(
+            "/api/tasks?team_id={}".format(team), headers=admin,
+            json={"title": "Linked work", "start_date": "2026-01-01", "due_date": "2026-01-02", "project_id": project_id},
+        )
+        self.assertEqual(task.status_code, 201, task.text)
+        task_id = task.json()["id"]
+        self.assertEqual(task.json()["department_id"], department_id)
+        self.assertEqual(self.client.delete("/api/departments/{}".format(department_id), headers=admin).status_code, 204)
+        remaining_project = self.client.get(projects, headers=admin).json()[0]
+        remaining_task = self.client.get("/api/tasks/{}".format(task_id), headers=admin).json()
+        self.assertIsNone(remaining_project["department_id"])
+        self.assertIsNone(remaining_task["department_id"])
+        self.assertEqual(remaining_task["project_id"], project_id)
+        self.assertEqual(self.client.delete("/api/projects/{}".format(project_id), headers=admin).status_code, 204)
+        remaining_task = self.client.get("/api/tasks/{}".format(task_id), headers=admin).json()
+        self.assertIsNone(remaining_task["project_id"])
+        self.assertEqual(remaining_task["project"], "Launch")
+
+    def test_capacity_effort_and_project_allocations_are_separate(self):
+        """UC-08, UC-23–24: divide task effort without counting observers or project allocations."""
+        admin = {"Authorization": "Bearer {}".format(self.register("capacity-owner@example.com"))}
+        worker = {"Authorization": "Bearer {}".format(self.register("capacity-worker@example.com"))}
+        observer = {"Authorization": "Bearer {}".format(self.register("capacity-observer@example.com"))}
+        team = self.client.get("/api/teams", headers=admin).json()[0]["id"]
+        admin_id = self.client.get("/api/auth/me", headers=admin).json()["id"]
+        worker_id = self.client.get("/api/auth/me", headers=worker).json()["id"]
+        observer_id = self.client.get("/api/auth/me", headers=observer).json()["id"]
+        for email in ("capacity-worker@example.com", "capacity-observer@example.com"):
+            response = self.client.post(
+                "/api/teams/{}/members".format(team), headers=admin, json={"email": email},
+            )
+            self.assertEqual(response.status_code, 201, response.text)
+        capacity_url = "/api/teams/{}/members/{}/capacity".format(team, worker_id)
+        for invalid in (0, 169):
+            self.assertEqual(self.client.put(capacity_url, headers=admin, json={"weekly_capacity_hours": invalid}).status_code, 422)
+        self.assertEqual(self.client.put(capacity_url, headers=worker, json={"weekly_capacity_hours": 10}).status_code, 403)
+        capacity = self.client.put(capacity_url, headers=admin, json={"weekly_capacity_hours": 10})
+        self.assertEqual(capacity.status_code, 200, capacity.text)
+        task = self.client.post(
+            "/api/tasks?team_id={}".format(team), headers=admin,
+            json={
+                "title": "Shared work", "start_date": "2026-01-01", "due_date": "2026-01-02",
+                "estimated_effort_hours": 24, "remaining_effort_hours": 24,
+                "assignments": [
+                    {"user_id": admin_id, "role": "Owner"},
+                    {"user_id": worker_id, "role": "Contributor"},
+                    {"user_id": observer_id, "role": "Observer"},
+                ],
+            },
+        )
+        self.assertEqual(task.status_code, 201, task.text)
+        capacities = self.client.get("/api/teams/{}/capacity".format(team), headers=admin)
+        self.assertEqual(capacities.status_code, 200, capacities.text)
+        by_user = {item["user_id"]: item for item in capacities.json()}
+        self.assertEqual(by_user[worker_id]["remaining_effort_hours"], 12)
+        self.assertEqual(by_user[worker_id]["capacity_utilization_percent"], 120)
+        self.assertEqual(by_user[observer_id]["remaining_effort_hours"], 0)
+        project = self.client.post(
+            "/api/teams/{}/projects".format(team), headers=admin, json={"name": "Resource planning"},
+        )
+        self.assertEqual(project.status_code, 201, project.text)
+        allocation = self.client.put(
+            "/api/projects/{}/resources/{}".format(project.json()["id"], worker_id),
+            headers=admin, json={"weekly_hours": 168},
+        )
+        self.assertEqual(allocation.status_code, 200, allocation.text)
+        after = self.client.get("/api/teams/{}/capacity".format(team), headers=admin)
+        updated = next(item for item in after.json() if item["user_id"] == worker_id)
+        self.assertEqual(updated["remaining_effort_hours"], 12)
+        self.assertEqual(updated["capacity_utilization_percent"], 120)
+
     def test_project_and_department_management_permissions_and_duplicate_edit(self):
         admin_headers = {"Authorization": "Bearer {}".format(self.register("structure-admin@example.com"))}
         worker_headers = {"Authorization": "Bearer {}".format(self.register("structure-worker@example.com"))}
@@ -1472,6 +1583,45 @@ class TaskApiTests(unittest.TestCase):
             ).status_code,
             200,
         )
+
+    def test_closure_rejection_prevents_self_approval_and_allows_resubmission(self):
+        """UC-06: reject self-approval and duplicate requests, then allow a new review."""
+        admin = {"Authorization": "Bearer {}".format(self.register("review-admin@example.com"))}
+        manager = {"Authorization": "Bearer {}".format(self.register("review-manager@example.com"))}
+        team = self.client.get("/api/teams", headers=admin).json()[0]["id"]
+        added = self.client.post(
+            "/api/teams/{}/members".format(team), headers=admin,
+            json={"email": "review-manager@example.com", "role": "Manager"},
+        )
+        self.assertEqual(added.status_code, 201, added.text)
+        task = self.client.post(
+            "/api/tasks?team_id={}".format(team), headers=admin,
+            json={"title": "Review", "start_date": "2026-01-01", "due_date": "2026-01-02"},
+        )
+        self.assertEqual(task.status_code, 201, task.text)
+        task_url = "/api/tasks/{}".format(task.json()["id"])
+        requests_url = task_url + "/closure-approvals"
+        self.assertEqual(self.client.post(requests_url, headers=admin, json={}).status_code, 409)
+        self.assertEqual(self.client.patch(task_url, headers=admin, json={"status": "Completed"}).status_code, 200)
+        requested = self.client.post(requests_url, headers=admin, json={"request_note": "Ready"})
+        self.assertEqual(requested.status_code, 201, requested.text)
+        decision_url = "{}/{}".format(requests_url, requested.json()["id"])
+        self.assertEqual(self.client.post(requests_url, headers=admin, json={}).status_code, 409)
+        self.assertEqual(self.client.post(decision_url, headers=admin, json={"approved": True}).status_code, 409)
+        rejected = self.client.post(
+            decision_url, headers=manager, json={"approved": False, "decision_note": "Needs work"},
+        )
+        self.assertEqual(rejected.status_code, 200, rejected.text)
+        self.assertEqual(rejected.json()["status"], "Rejected")
+        self.assertEqual(self.client.get(task_url, headers=admin).json()["status"], "Completed")
+        self.assertEqual(self.client.post(decision_url, headers=manager, json={"approved": True}).status_code, 409)
+        retry = self.client.post(requests_url, headers=admin, json={"request_note": "Updated"})
+        self.assertEqual(retry.status_code, 201, retry.text)
+        accepted = self.client.post(
+            "{}/{}".format(requests_url, retry.json()["id"]), headers=manager, json={"approved": True},
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(self.client.get(task_url, headers=admin).json()["status"], "Closed")
 
     def test_manager_approval_required_to_close_task(self):
         """Require a separate manager approval before closing a completed task.

@@ -91,14 +91,29 @@ test.describe("Task board", () => {
   });
 
   test("loads additional cards in a populated column", async ({ page, request }) => {
-    const response = await request.get(`/api/tasks?team_id=${teamId}&status=Open&exact_status=true&limit=1`, { headers });
-    expect(response.ok(), `Loading the Open task count should succeed; received HTTP ${response.status()}`).toBeTruthy();
-    const total = Number(response.headers()["x-total-count"]);
-    expect(total, "The seeded Open column should contain more than one page").toBeGreaterThan(20);
-    await page.goto("/#board");
-    const column = board(page).secColumn("Open");
-    await expect(column.locator(".board-card"), "The Open column should initially display 20 cards").toHaveCount(20);
-    await column.getByRole("button", { name: /Show more/ }).click();
-    await expect(column.locator(".board-card"), "Show more should load the next page of cards").toHaveCount(Math.min(40, total));
+    const prefix = `Board pagination ${Date.now()}`;
+    const createdIds = [];
+    try {
+      for (let index = 0; index < 21; index += 1) {
+        const response = await request.post(`/api/tasks?team_id=${teamId}`, {
+          headers,
+          data: { title: `${prefix} ${index}`, start_date: isoDate(0), due_date: isoDate(10), status: "Open" },
+        });
+        expect(response.status(), "A pagination task should be created").toBe(201);
+        createdIds.push((await response.json()).id);
+      }
+      await page.goto("/#board");
+      const view = board(page);
+      await view.inpSearch.fill(prefix);
+      const column = view.secColumn("Open");
+      await expect(column.locator(".board-card"), "The filtered Open column should initially display 20 cards").toHaveCount(20);
+      await column.getByRole("button", { name: /Show more/ }).click();
+      await expect(column.locator(".board-card"), "Show more should load the remaining card").toHaveCount(21);
+    } finally {
+      for (const id of createdIds) {
+        const response = await request.delete(`/api/tasks/${id}`, { headers });
+        expect(response.status(), "A pagination task should be deleted during cleanup").toBe(204);
+      }
+    }
   });
 });

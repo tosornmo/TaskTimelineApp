@@ -32,7 +32,9 @@ All factories below come from `../support/objects.js` when imported by a test in
 | `timeline(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `grpRange`, `btnRange(name)`, `btnPrevious`, `btnToday`, `btnNext`, `chkCompleted`, `btnProject(name)` |
 | `reports(page)` | `sec`, `btnReport(name)`, `btnExcel`, `btnCsv`, `btnPrint`, `msgError` |
 | `workspaceDialog(page, name)` | `dlg`, `btnClose`, `inpMember`, `selRole`, `btnAddMember`, `selMemberRole(name)`, `btnRemoveMember(name)`, `inpWorkspace`, `btnCreate`, `msgError` |
-| `projectsDialog(page)` | `dlg`, `btnClose`, `inpDepartment`, `btnAddDepartment`, `inpDepartmentName(name)`, `btnDeleteDepartment(name)`, `selProject`, `field(label)` (project form), `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
+| `projectsPage(page)` | `tabProjects`, `tabDepartments`, `inpSearchProjects`, `inpSearchDepartments`, `btnNewProject`, `btnNewDepartment`, `row(name)`, `txtEmpty` |
+| `projectsDialog(page)` | `dlg`, `btnClose`, `field(label)` (project form), `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
+| `departmentDialog(page, mode)` | `dlg`, `inpName`, `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
 | `capacityDialog(page)` | `dlg`, `btnClose`, `rowMember(name)`, `inpHours(row)`, `btnSave(row)`, `msgError` |
 | `configDialog(page)` | `dlg`, `field(label)`, `chk(label)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |
 | `auditDialog(page)` | `dlg`, `btnClose`, `rowEvent` |

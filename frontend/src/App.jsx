@@ -32,6 +32,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api.js";
+import { allocatedHours, allocationExceeds, formatAllocation } from "./projectViewModel.js";
 import { createExcelWorkbookArchive } from "./reportExports.js";
 import {
   CLOSED_STATUSES,
@@ -462,20 +463,11 @@ function ProjectManagerModal({ project, departments, members, capacities, resour
   );
 }
 
-function allocationExceeds(total, capacity, count) {
-  return total - capacity > Number.EPSILON * Math.max(1, Math.abs(total), Math.abs(capacity)) * Math.max(1, count);
-}
-
-function formatAllocation(value) {
-  return Number(value.toPrecision(12));
-}
-
 function ProjectResourceRow({ project, resource, member, capacity, resources, onSave, onDelete }) {
   const [hours, setHours] = useState(String(resource.weekly_hours));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
-  const total = resources.filter((item) => item.user_id === resource.user_id)
-    .reduce((sum, item) => sum + item.weekly_hours, 0) - resource.weekly_hours + Number(hours || 0);
+  const total = allocatedHours(resources, resource.user_id) - resource.weekly_hours + Number(hours || 0);
   const overloaded = capacity && allocationExceeds(total, capacity.weekly_capacity_hours, resources.length);
 
   async function save(event) {
@@ -523,8 +515,7 @@ function ProjectResources({ project, members, capacities, resources, onSave, onD
   const projectResources = resources.filter((item) => item.project_id === project.id);
   const available = members.filter((member) => !projectResources.some((item) => item.user_id === member.user_id));
   const selectedCapacity = capacities.find((item) => String(item.user_id) === memberId);
-  const proposedTotal = resources.filter((item) => String(item.user_id) === memberId)
-    .reduce((sum, item) => sum + item.weekly_hours, 0) + Number(hours || 0);
+  const proposedTotal = allocatedHours(resources, Number(memberId)) + Number(hours || 0);
 
   async function add(event) {
     event.preventDefault();
@@ -696,7 +687,7 @@ function CapacityModal({ capacities, resources, onClose, onSave }) {
         {error && <div className="form-error" role="alert">{error}</div>}
         <div className="capacity-list">
           {capacities.map((item) => {
-            const allocated = resources.filter((resource) => resource.user_id === item.user_id).reduce((sum, resource) => sum + resource.weekly_hours, 0);
+            const allocated = allocatedHours(resources, item.user_id);
             const overloaded = allocationExceeds(allocated, item.weekly_capacity_hours, resources.length);
             return (
             <form className="capacity-row" key={item.user_id} onSubmit={(event) => { event.preventDefault(); saveCapacity(item.user_id); }}>

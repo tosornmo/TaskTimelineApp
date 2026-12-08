@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 import * as allure from "allure-js-commons";
-import { WORKSPACE } from "../support/daymark.js";
+import { isoDate, storedSession, WORKSPACE } from "../support/daymark.js";
 import {
-  auditDialog, capacityDialog, configDialog, notifications, overview,
-  projectsDialog, reports, shell, taskDialog, tasks, timeline, workspaceDialog,
+  auditDialog, capacityDialog, configDialog, departmentDialog, notifications, overview,
+  projectsDialog, projectsPage, reports, shell, taskDialog, tasks, timeline, workspaceDialog,
 } from "../support/objects.js";
 
 test("reusable objects locate the main workspace controls", async ({ page }) => {
@@ -194,4 +194,166 @@ test("create and edit projects and departments", async ({ page }) => {
   page.once("dialog", (dialog) => dialog.dismiss());
   await manager.btnClose.click();
   await expect(manager.field("Project name")).toHaveValue("Unsaved");
+});
+
+test("UC-20–22: distinguish empty results and show duplicate department errors", async ({ page, request }) => {
+  await allure.epic("UI end-to-end");
+  await allure.feature("Projects and departments");
+  await allure.layer("e2e");
+  const email = `structure-empty-${Date.now()}@daymark.example`;
+  const registration = await request.post("/api/auth/register", {
+    data: { email, password: "a-strong-password", display_name: "Structure Admin" },
+  });
+  expect(registration.status()).toBe(201);
+  const session = await registration.json();
+  await page.addInitScript(({ token, user }) => {
+    localStorage.setItem("daymark-token", token);
+    localStorage.setItem("daymark-user", JSON.stringify(user));
+    localStorage.removeItem("daymark-team-id");
+  }, { token: session.access_token, user: session.user });
+  await page.goto("/#projects");
+  const structure = projectsPage(page);
+  await expect(structure.txtEmpty).toContainText("No projects yet.");
+  await structure.tabDepartments.click();
+  await expect(structure.txtEmpty).toContainText("No departments yet.");
+  await structure.btnNewDepartment.click();
+  const create = departmentDialog(page, "new");
+  await create.inpName.fill("Operations");
+  await create.btnCreate.click();
+  await expect(structure.row("Operations")).toBeVisible();
+  await structure.inpSearchDepartments.fill("missing");
+  await expect(structure.txtEmpty).toContainText("Nothing matches just yet.");
+  await structure.inpSearchDepartments.clear();
+  await structure.btnNewDepartment.click();
+  await create.inpName.fill("Operations");
+  await create.btnCreate.click();
+  await expect(create.msgError).toContainText("That department already exists.");
+  await expect(create.inpName).toHaveValue("Operations");
+});
+
+test("UC-20: readers cannot open the project management page", async ({ page, request }) => {
+  await allure.epic("UI end-to-end");
+  await allure.feature("Projects and departments");
+  await allure.layer("e2e");
+  const { token, teamId } = storedSession();
+  const email = `structure-reader-${Date.now()}@daymark.example`;
+  const registration = await request.post("/api/auth/register", {
+    data: { email, password: "a-strong-password", display_name: "Structure Reader" },
+  });
+  expect(registration.status()).toBe(201);
+  const session = await registration.json();
+  const added = await request.post(`/api/teams/${teamId}/members`, {
+    headers: { Authorization: `Bearer ${token}` },
+    data: { email, role: "Reader" },
+  });
+  expect(added.status()).toBe(201);
+  await page.addInitScript(({ token: readerToken, user, selectedTeam }) => {
+    localStorage.setItem("daymark-token", readerToken);
+    localStorage.setItem("daymark-user", JSON.stringify(user));
+    localStorage.setItem("daymark-team-id", String(selectedTeam));
+  }, { token: session.access_token, user: session.user, selectedTeam: teamId });
+  await page.goto("/#projects");
+  await expect(shell(page).selWorkspace.locator("option:checked")).toHaveText(WORKSPACE);
+  await expect(page.getByText("Only workspace administrators and managers can manage projects and departments.")).toBeVisible();
+  await expect(shell(page).btnProjects).toHaveCount(0);
+  await expect(projectsPage(page).btnNewProject).toHaveCount(0);
+});
+
+test("UC-09: save, restore and delete a filtered task view", async ({ page, request }) => {
+  await allure.epic("UI end-to-end");
+  await allure.feature("Task search");
+  await allure.layer("e2e");
+  const { token, teamId } = storedSession();
+  const headers = { Authorization: `Bearer ${token}` };
+  const suffix = Date.now();
+  const query = `E2E saved view ${suffix}`;
+  const viewName = `View ${suffix}`;
+  const taskIds = [];
+  try {
+    for (const priority of ["High", "Low"]) {
+      const response = await request.post(`/api/tasks?team_id=${teamId}`, {
+        headers,
+        data: { title: `${query} ${priority}`, priority, start_date: isoDate(0), due_date: isoDate(10) },
+      });
+      expect(response.status()).toBe(201);
+      taskIds.push((await response.json()).id);
+    }
+    await page.goto("/#tasks");
+    const list = tasks(page);
+    await list.btnEveryone.click();
+    await list.tabScope("All").click();
+    await list.inpSearch.fill(query);
+    await list.btnFilters.click();
+    await list.filter("Priority").selectOption("High");
+    await list.btnFilterDone.click();
+    await expect(list.rowTask(`${query} High`)).toBeVisible();
+    await expect(list.rowTask(`${query} Low`)).toHaveCount(0);
+    await list.btnSaveView.click();
+    await list.inpViewName.fill(viewName);
+    await list.btnSave.click();
+    await expect(list.selSavedView.locator("option:checked")).toHaveText(viewName);
+    await page.reload();
+    await list.selSavedView.selectOption({ label: viewName });
+    await expect(list.inpSearch).toHaveValue(query);
+    await expect(list.rowTask(`${query} High`)).toBeVisible();
+    await expect(list.rowTask(`${query} Low`)).toHaveCount(0);
+    await list.btnDeleteView.click();
+    await expect(list.selSavedView.getByRole("option", { name: viewName })).toHaveCount(0);
+  } finally {
+    for (const id of taskIds) {
+      const response = await request.delete(`/api/tasks/${id}`, { headers });
+      expect(response.status()).toBe(204);
+    }
+  }
+});
+
+test("UC-21–22: confirm project and department deletion without losing linked tasks", async ({ page, request }) => {
+  await allure.epic("UI end-to-end");
+  await allure.feature("Projects and departments");
+  await allure.layer("e2e");
+  const { token, teamId } = storedSession();
+  const headers = { Authorization: `Bearer ${token}` };
+  const departmentName = `E2E delete department ${Date.now()}`;
+  const projectName = `${departmentName} project`;
+  let departmentId;
+  let projectId;
+  let taskId;
+  try {
+    const department = await request.post(`/api/teams/${teamId}/departments`, { headers, data: { name: departmentName } });
+    expect(department.status()).toBe(201);
+    departmentId = (await department.json()).id;
+    const project = await request.post(`/api/teams/${teamId}/projects`, { headers, data: { name: projectName, department_id: departmentId } });
+    expect(project.status()).toBe(201);
+    projectId = (await project.json()).id;
+    const task = await request.post(`/api/tasks?team_id=${teamId}`, {
+      headers, data: { title: `${projectName} task`, start_date: isoDate(0), due_date: isoDate(10), project_id: projectId },
+    });
+    expect(task.status()).toBe(201);
+    taskId = (await task.json()).id;
+    await page.goto("/#projects");
+    const structure = projectsPage(page);
+    await structure.row(projectName).click();
+    const edit = projectsDialog(page);
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await edit.btnDelete.click();
+    await expect(edit.dlg).toBeVisible();
+    page.once("dialog", (dialog) => dialog.accept());
+    await edit.btnDelete.click();
+    await expect(structure.row(projectName)).toHaveCount(0);
+    projectId = null;
+    await structure.tabDepartments.click();
+    await structure.row(departmentName).click();
+    const departmentEdit = departmentDialog(page, "edit");
+    page.once("dialog", (dialog) => dialog.accept());
+    await departmentEdit.btnDelete.click();
+    await expect(structure.row(departmentName)).toHaveCount(0);
+    departmentId = null;
+    const remaining = await request.get(`/api/tasks/${taskId}`, { headers });
+    expect(remaining.status()).toBe(200);
+    expect(await remaining.json()).toMatchObject({ project_id: null, project: projectName, department_id: null });
+  } finally {
+    if (taskId) expect((await request.delete(`/api/tasks/${taskId}`, { headers })).status()).toBe(204);
+    if (projectId) expect((await request.delete(`/api/projects/${projectId}`, { headers })).status()).toBe(204);
+    if (departmentId) expect((await request.delete(`/api/departments/${departmentId}`, { headers })).status()).toBe(204);
+  }
 });

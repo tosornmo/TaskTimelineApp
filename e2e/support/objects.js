@@ -220,6 +220,31 @@ export function projectsDialog(page) {
   };
 }
 
+export function projectsPage(page) {
+  return {
+    tabProjects: page.getByRole("tab", { name: /^Projects/ }),
+    tabDepartments: page.getByRole("tab", { name: /^Departments/ }),
+    inpSearchProjects: page.getByLabel("Search projects"),
+    inpSearchDepartments: page.getByLabel("Search departments"),
+    btnNewProject: page.getByRole("button", { name: "New project" }),
+    btnNewDepartment: page.getByRole("button", { name: "New department" }),
+    row: (name) => page.locator(".structure-row").filter({ has: page.getByText(name, { exact: true }) }),
+    txtEmpty: page.locator(".structure-list .list-empty"),
+  };
+}
+
+export function departmentDialog(page, mode) {
+  const dlg = page.getByRole("dialog", { name: mode === "new" ? "Create a department" : "Edit department" });
+  return {
+    dlg,
+    inpName: dlg.getByLabel("Department name"),
+    btnCreate: dlg.getByRole("button", { name: "Create department" }),
+    btnSave: dlg.getByRole("button", { name: "Save department" }),
+    btnDelete: dlg.getByRole("button", { name: "Delete department" }),
+    msgError: dlg.getByRole("alert"),
+  };
+}
+
 export function capacityDialog(page) {
   const dlg = page.getByRole("dialog", { name: "Member capacity" });
   return {
