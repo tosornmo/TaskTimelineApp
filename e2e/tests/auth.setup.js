@@ -16,10 +16,12 @@ setup("sign in as Ava and select the Northwind workspace", async ({ page }) => {
   await login.btnSignIn.click();
 
   const workspaceSelect = shell(page).selWorkspace;
-  await expect(workspaceSelect).toBeVisible();
+  await expect(workspaceSelect, "Successful sign-in should display the workspace selector").toBeVisible();
   await workspaceSelect.selectOption({ label: WORKSPACE });
-  await expect(workspaceSelect.locator("option:checked")).toHaveText(WORKSPACE);
-  await expect.poll(() => page.evaluate(() => localStorage.getItem("daymark-team-id"))).not.toBeNull();
+  await expect(workspaceSelect.locator("option:checked"), "The selected workspace should be Northwind Operations").toHaveText(WORKSPACE);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("daymark-team-id")), {
+    message: "The selected workspace ID should be saved in the browser",
+  }).not.toBeNull();
 
   mkdirSync("e2e/.auth", { recursive: true });
   await page.context().storageState({ path: AUTH_FILE });

@@ -46,6 +46,11 @@ class TaskApiTests(unittest.TestCase):
         return response.json()["access_token"]
 
     def test_registration_login_and_private_tasks(self):
+        """Register and sign in; keep each user's tasks private.
+
+        Create and list a task, reject an invalid date and another user's update,
+        and accept a case-insensitive email at login.
+        """
         token = self.register("first@example.com")
         headers = {"Authorization": "Bearer {}".format(token)}
         task_response = self.client.post(
@@ -91,6 +96,10 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_rejects_bad_dates_and_duplicate_email(self):
+        """Reject a due date before the start date and a duplicate email.
+
+        Invalid dates return HTTP 422; a case-insensitive duplicate returns 409.
+        """
         token = self.register("first@example.com")
         headers = {"Authorization": "Bearer {}".format(token)}
         invalid_task = self.client.post(
@@ -102,7 +111,10 @@ class TaskApiTests(unittest.TestCase):
                 "due_date": "2026-02-09",
             },
         )
-        self.assertEqual(invalid_task.status_code, 422)
+        self.assertEqual(
+            invalid_task.status_code, 422,
+            "Expected HTTP 422 for a due date before the start date; received HTTP {}".format(invalid_task.status_code),
+        )
 
         duplicate = self.client.post(
             "/api/auth/register",
@@ -112,12 +124,25 @@ class TaskApiTests(unittest.TestCase):
                 "display_name": "Second account",
             },
         )
-        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(
+            duplicate.status_code, 409,
+            "Expected HTTP 409 for a duplicate email; received HTTP {}".format(duplicate.status_code),
+        )
 
     def test_requires_authentication_for_task_data(self):
-        self.assertEqual(self.client.get("/api/tasks").status_code, 401)
+        """Reject unauthenticated access to the task list with HTTP 401."""
+        response = self.client.get("/api/tasks")
+        self.assertEqual(
+            response.status_code, 401,
+            "Expected HTTP 401 for an unauthenticated task list; received HTTP {}".format(response.status_code),
+        )
 
     def test_exact_status_filter_distinguishes_custom_overdue_status(self):
+        """Distinguish overdue tasks from a custom status named Overdue.
+
+        The normal overdue filter selects past-due tasks; exact status selects
+        tasks with the configured Overdue status.
+        """
         headers = {"Authorization": "Bearer {}".format(self.register("board@example.com"))}
         team_id = self.client.get("/api/teams", headers=headers).json()[0]["id"]
         url = "/api/teams/{}/configuration".format(team_id)
@@ -149,6 +174,10 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_legacy_task_database_migrates_risk_fields(self):
+        """Migrate legacy task data and add risk and audit fields.
+
+        Check the new schema, audit and department tables, and migrated defaults.
+        """
         legacy_file = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
         legacy_file.close()
         legacy_engine = create_engine("sqlite:///{}".format(legacy_file.name))
@@ -201,6 +230,11 @@ class TaskApiTests(unittest.TestCase):
             os.unlink(legacy_file.name)
 
     def test_dependency_rules_cycles_and_status_transitions(self):
+        """Enforce dependency gates, workflow transitions and cycle prevention.
+
+        Exercise all five dependency types, chains, removal, reopening and
+        rejection of a cross-workspace link.
+        """
         headers = {
             "Authorization": "Bearer {}".format(self.register("workflow@example.com"))
         }
@@ -500,6 +534,7 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_task_metadata_comments_and_history_are_private(self):
+        """Store task metadata, comments and history without exposing them to outsiders."""
         token = self.register("history@example.com")
         headers = {"Authorization": "Bearer {}".format(token)}
         response = self.client.post(
@@ -582,6 +617,10 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_team_reports_include_metrics_workload_and_team_scoped_tasks(self):
+        """Calculate task metrics and workload using only the selected workspace.
+
+        Check empty reports, overdue and blocked tasks, reopening and team counts.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("report-admin@example.com"))
         }
@@ -704,6 +743,10 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_demo_seed_produces_consistent_workspaces_and_capacity(self):
+        """Seed demo users, workspaces, task risks and capacity consistently.
+
+        Reject duplicate seeding and verify demo login and workspace data.
+        """
         from app.database import SessionLocal
         from app.demo_seed import DemoDataExists, seed_demo_data
 
@@ -746,6 +789,11 @@ class TaskApiTests(unittest.TestCase):
             self.assertEqual(len(departments.json()), 3)
 
     def test_task_paging_scopes_summary_and_activity(self):
+        """Keep task pages, counts, filters and activity consistent.
+
+        Check pagination, personal and completed scopes, date windows, sorting,
+        invalid parameters and access by outsiders.
+        """
         from app.database import SessionLocal
         from app.demo_seed import seed_demo_data
 
@@ -822,6 +870,11 @@ class TaskApiTests(unittest.TestCase):
         self.assertTrue(all(entry["task_id"] in team_task_ids for entry in activity.json()))
 
     def test_team_membership_assignment_and_reader_permissions(self):
+        """Manage membership and assignments while enforcing reader permissions.
+
+        Check duplicate and missing members, reassignment, promotion, removal
+        and workspace isolation.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("team-admin@example.com"))
         }
@@ -981,6 +1034,11 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_risk_fields_and_in_app_notifications(self):
+        """Record task risks and notify assigned members of relevant changes.
+
+        Check notification events, disabled events, read state, risk owner
+        validation and workspace isolation.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("risk-admin@example.com"))
         }
@@ -1158,6 +1216,11 @@ class TaskApiTests(unittest.TestCase):
         self.assertIsNone(updated_task["risk_owner"])
 
     def test_projects_effort_capacity_and_immutable_audit(self):
+        """Connect projects, logged effort, capacity and immutable audit events.
+
+        Check effort totals, utilization, project risk reporting and rejected
+        audit deletion.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("phase1-admin@example.com"))
         }
@@ -1287,6 +1350,11 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_manager_approval_required_to_close_task(self):
+        """Require a separate manager approval before closing a completed task.
+
+        Direct closure and approval by a standard user are rejected; an
+        administrator can approve and close the task.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("approval-admin@example.com"))
         }
@@ -1368,6 +1436,10 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(final_task["status"], "Closed")
 
     def test_scheduled_reminders_are_idempotent_and_queue_external_delivery(self):
+        """Queue a due-date reminder once and expose pending external deliveries.
+
+        Running the scheduler twice must not duplicate the user's reminder.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("reminder-admin@example.com"))
         }
@@ -1434,6 +1506,11 @@ class TaskApiTests(unittest.TestCase):
         self.assertFalse(deliveries.json()["teams_configured"])
 
     def test_server_search_filters_and_user_saved_views(self):
+        """Search and filter workspace tasks and keep saved views private.
+
+        Check text and structured filters, overdue tasks, invalid dates and
+        saved-view access.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("search-admin@example.com"))
         }
@@ -1632,6 +1709,11 @@ class TaskApiTests(unittest.TestCase):
         )
 
     def test_admin_configuration_controls_lookups_and_workflow(self):
+        """Apply configured statuses and progress requirements to the workflow.
+
+        Reject unauthorized configuration changes and disallowed transitions;
+        allow completion after progress reaches 100%.
+        """
         admin_headers = {
             "Authorization": "Bearer {}".format(self.register("config-admin@example.com"))
         }

@@ -55,7 +55,7 @@ test.describe("Task lifecycle", () => {
     const { dlg: dialog } = form;
     await test.step("Open the new task form", async () => {
       await shell(page).btnNewTask.click();
-      await expect(dialog).toBeVisible();
+      await expect(dialog, "The new-task dialog should open").toBeVisible();
     });
 
     await test.step("Fill in task information", async () => {
@@ -66,7 +66,7 @@ test.describe("Task lifecycle", () => {
       await form.inpResponsible.fill(TASK.responsiblePerson);
       await form.inpCategory.fill(TASK.category);
       await form.selProject.selectOption({ label: TASK.project });
-      await expect(form.selDepartment.locator("option:checked")).toHaveText(TASK.department);
+      await expect(form.selDepartment.locator("option:checked"), "The selected project should populate its department").toHaveText(TASK.department);
       await form.selRisk.selectOption(TASK.riskLevel);
     });
 
@@ -80,21 +80,21 @@ test.describe("Task lifecycle", () => {
 
     await test.step("Save the task", async () => {
       await form.btnSave.click();
-      await expect(dialog).toBeHidden();
+      await expect(dialog, "Saving the task should close the dialog").toBeHidden();
     });
 
     await test.step("The task appears in the task list", async () => {
       const row = await findTaskRow(page, TASK.title);
-      await expect(row).toHaveCount(1);
-      await expect(taskRow(row, TASK.title).txtStatus).toHaveText("Open");
-      await expect(taskRow(row, TASK.title).txtPriority).toHaveText(TASK.priority);
-      await expect(row).toContainText(TASK.project);
+      await expect(row, "The task list should contain exactly one matching task").toHaveCount(1);
+      await expect(taskRow(row, TASK.title).txtStatus, "The new task should start as Open").toHaveText("Open");
+      await expect(taskRow(row, TASK.title).txtPriority, "The list should show the selected priority").toHaveText(TASK.priority);
+      await expect(row, "The list should show the selected project").toContainText(TASK.project);
       await attachScreenshot(page, "Task in list");
     });
 
     await test.step("The backend stored every field and assignment", async () => {
       const [task] = await api.findTasks(TASK.title);
-      expect(task).toMatchObject({
+      expect(task, "The API should return the details saved in the task form").toMatchObject({
         title: TASK.title,
         description: TASK.description,
         status: "Open",
@@ -107,7 +107,9 @@ test.describe("Task lifecycle", () => {
         risk_level: TASK.riskLevel,
       });
       const roles = Object.fromEntries(task.assignments.map((item) => [item.display_name, item.role]));
-      for (const assignee of TASK.assignees) expect(roles[assignee.name]).toBe(assignee.role);
+      for (const assignee of TASK.assignees) {
+        expect(roles[assignee.name], `${assignee.name} should have the selected assignment role`).toBe(assignee.role);
+      }
       taskId = task.id;
       await allure.parameter("Task id", String(taskId));
     });
@@ -121,27 +123,27 @@ test.describe("Task lifecycle", () => {
     const form = taskDialog(page);
 
     await test.step("Move the task from Open to In Progress", async () => {
-      await expect(form.selStatus).toHaveValue("Open");
+      await expect(form.selStatus, "The task should be Open before the status change").toHaveValue("Open");
       await form.selStatus.selectOption("In Progress");
       await form.btnSave.click();
-      await expect(dialog).toBeHidden();
+      await expect(dialog, "Saving the status should close the dialog").toBeHidden();
     });
 
     await test.step("The list shows the new status", async () => {
-      await expect(taskRow(row, TASK.title).txtStatus).toHaveText("In Progress");
+      await expect(taskRow(row, TASK.title).txtStatus, "The list should show the updated status").toHaveText("In Progress");
       await attachScreenshot(page, "Status in list");
     });
 
     await test.step("The change is recorded in the task activity", async () => {
       await openTask(page, TASK.title);
-      await expect(taskDialog(page).selStatus).toHaveValue("In Progress");
-      await expect(taskDialog(page).secActivity).toContainText(/updated [^\n]*status/);
+      await expect(taskDialog(page).selStatus, "The reopened task should retain its updated status").toHaveValue("In Progress");
+      await expect(taskDialog(page).secActivity, "The activity history should record the status change").toContainText(/updated [^\n]*status/);
       await attachScreenshot(page, "Status change in activity");
     });
 
     await test.step("The backend reports the new status", async () => {
       const response = await api.getTask(taskId);
-      expect((await response.json()).status).toBe("In Progress");
+      expect((await response.json()).status, "The API should persist the In Progress status").toBe("In Progress");
     });
   });
 
@@ -156,20 +158,20 @@ test.describe("Task lifecycle", () => {
       await form.inpEstimate.fill("8");
       await form.inpRemaining.fill("6");
       await form.btnSave.click();
-      await expect(dialog).toBeHidden();
+      await expect(dialog, "Saving planned effort should close the dialog").toBeHidden();
     });
 
     await test.step("The effort summary shows the planned workload", async () => {
       await openTask(page, TASK.title);
-      await expect(form.secEffort).toContainText("Estimated 8 h · Remaining 6 h · Logged 0 h");
-      await expect(form.inpEstimate).toHaveValue("8");
+      await expect(form.secEffort, "The summary should show the saved estimate and remaining effort").toContainText("Estimated 8 h · Remaining 6 h · Logged 0 h");
+      await expect(form.inpEstimate, "The reopened estimate should be 8 hours").toHaveValue("8");
       await attachScreenshot(page, "Planned workload");
     });
 
     await test.step("The backend stored the workload", async () => {
       const task = await (await api.getTask(taskId)).json();
-      expect(task.estimated_effort_hours).toBe(8);
-      expect(task.remaining_effort_hours).toBe(6);
+      expect(task.estimated_effort_hours, "The API should store an 8-hour estimate").toBe(8);
+      expect(task.remaining_effort_hours, "The API should store 6 remaining hours").toBe(6);
     });
   });
 
@@ -189,31 +191,31 @@ test.describe("Task lifecycle", () => {
 
     await test.step("Log 1.5 hours", async () => {
       await logEffort("1.5", "Drafted the rollout checklist");
-      await expect(effort).toContainText("Remaining 4.5 h · Logged 1.5 h");
-      await expect(form.rowEffort).toHaveCount(1);
+      await expect(effort, "After logging 1.5 hours, remaining and logged totals should update").toContainText("Remaining 4.5 h · Logged 1.5 h");
+      await expect(form.rowEffort, "The first time entry should appear").toHaveCount(1);
     });
 
     await test.step("Log another 2 hours", async () => {
       await logEffort("2", "Reviewed the checklist with Noah");
-      await expect(effort).toContainText("Remaining 2.5 h · Logged 3.5 h");
-      await expect(form.rowEffort).toHaveCount(2);
-      await expect(form.rowEffort.first()).toContainText(/2 h · Ava Lindqvist/);
+      await expect(effort, "After logging another 2 hours, totals should reflect both entries").toContainText("Remaining 2.5 h · Logged 3.5 h");
+      await expect(form.rowEffort, "Both time entries should appear").toHaveCount(2);
+      await expect(form.rowEffort.first(), "The latest entry should show 2 hours logged by Ava").toContainText(/2 h · Ava Lindqvist/);
       await attachScreenshot(page, "Logged time");
     });
 
     await test.step("Time spent is kept after reopening", async () => {
       await form.btnClose.click();
       await openTask(page, TASK.title);
-      await expect(form.secEffort).toContainText("Estimated 8 h · Remaining 2.5 h · Logged 3.5 h");
-      await expect(form.inpRemaining).toHaveValue("2.5");
+      await expect(form.secEffort, "The reopened task should retain the effort totals").toContainText("Estimated 8 h · Remaining 2.5 h · Logged 3.5 h");
+      await expect(form.inpRemaining, "The reopened task should retain 2.5 remaining hours").toHaveValue("2.5");
     });
 
     await test.step("The backend totals the logged hours", async () => {
       const task = await (await api.getTask(taskId)).json();
-      expect(task.actual_effort_hours).toBe(3.5);
-      expect(task.remaining_effort_hours).toBe(2.5);
+      expect(task.actual_effort_hours, "The API should total 3.5 logged hours").toBe(3.5);
+      expect(task.remaining_effort_hours, "The API should report 2.5 remaining hours").toBe(2.5);
       const entries = await api.effortEntries(taskId);
-      expect(entries.map((entry) => entry.hours).sort()).toEqual([1.5, 2]);
+      expect(entries.map((entry) => entry.hours).sort(), "The API should retain both individual time entries").toEqual([1.5, 2]);
     });
   });
 
@@ -222,25 +224,25 @@ test.describe("Task lifecycle", () => {
     await allure.severity("critical");
     const api = daymarkApi(request);
     const row = await findTaskRow(page, TASK.title);
-    await expect(row).toHaveCount(1);
+    await expect(row, "The task should exist before deletion").toHaveCount(1);
 
     await test.step("Delete the task and confirm", async () => {
       page.once("dialog", async (confirm) => {
-        expect(confirm.type()).toBe("confirm");
+        expect(confirm.type(), "Deleting a task should request confirmation").toBe("confirm");
         await confirm.accept();
       });
       await taskRow(row, TASK.title).btnDelete.click();
     });
 
     await test.step("The task is gone from the list", async () => {
-      await expect(row).toHaveCount(0);
-      await expect(page.getByText("Nothing matches just yet.")).toBeVisible();
+      await expect(row, "The deleted task should no longer appear in the list").toHaveCount(0);
+      await expect(page.getByText("Nothing matches just yet."), "The empty search result should be visible").toBeVisible();
       await attachScreenshot(page, "Task removed");
     });
 
     await test.step("The backend no longer returns the task", async () => {
-      expect((await api.getTask(taskId)).status()).toBe(404);
-      expect(await api.findTasks(TASK.title)).toHaveLength(0);
+      expect((await api.getTask(taskId)).status(), "Fetching the deleted task should return HTTP 404").toBe(404);
+      expect(await api.findTasks(TASK.title), "Searching the API should not find the deleted task").toHaveLength(0);
     });
   });
 });

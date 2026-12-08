@@ -44,7 +44,7 @@ All factories below come from `../support/objects.js` when imported by a test in
 
 1. Follow the [setup instructions](../README.md#6-test), including `npx playwright install chromium`.
 2. Add a `*.spec.js` file under `e2e/tests/`. The `chromium` project automatically runs the `setup` project first, which signs in as the seeded demo administrator and selects Northwind. Its browser context starts with that stored session.
-3. Use factories for locators, `test.step` for meaningful actions, and `expect` for observable outcomes. This read-only example searches for a unique non-existent task:
+3. Use factories for locators, `test.step` for meaningful actions, and `expect` with a descriptive message for observable outcomes. Playwright reports that message with the expected and actual values. This read-only example searches for a unique non-existent task:
 
    ```js
    import { expect, test } from "@playwright/test";
@@ -61,14 +61,14 @@ All factories below come from `../support/objects.js` when imported by a test in
 
      await test.step("Open all workspace tasks", async () => {
        await page.goto("/#tasks");
-       await expect(app.selWorkspace.locator("option:checked")).toHaveText("Northwind Operations");
+       await expect(app.selWorkspace.locator("option:checked"), "Search should use the selected workspace").toHaveText("Northwind Operations");
        await list.btnEveryone.click();
        await list.tabScope("All").click();
      });
      await test.step("Search and verify the result", async () => {
        await list.inpSearch.fill(title);
-       await expect(list.rowTask(title)).toHaveCount(0);
-       await expect(page.getByText("Nothing matches just yet.")).toBeVisible();
+       await expect(list.rowTask(title), "Searching for a nonexistent task should return no rows").toHaveCount(0);
+       await expect(page.getByText("Nothing matches just yet."), "An empty search should show the no-results message").toBeVisible();
      });
    });
    ```

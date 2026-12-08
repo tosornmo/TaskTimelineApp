@@ -23,7 +23,7 @@ export function daymarkApi(request) {
     teamId,
     async findTasks(query) {
       const response = await request.get("/api/tasks", { headers, params: { team_id: teamId, q: query } });
-      expect(response.ok()).toBeTruthy();
+      expect(response.ok(), `Searching tasks should succeed; received HTTP ${response.status()}`).toBeTruthy();
       return response.json();
     },
     async getTask(id) {
@@ -31,7 +31,7 @@ export function daymarkApi(request) {
     },
     async effortEntries(id) {
       const response = await request.get(`/api/tasks/${id}/effort`, { headers });
-      expect(response.ok()).toBeTruthy();
+      expect(response.ok(), `Fetching effort entries should succeed; received HTTP ${response.status()}`).toBeTruthy();
       return response.json();
     },
   };
@@ -45,8 +45,8 @@ export function isoDate(daysFromToday) {
 
 export async function openTasksPage(page) {
   await page.goto("/#tasks");
-  await expect(shell(page).selWorkspace.locator("option:checked")).toHaveText(WORKSPACE);
-  await expect(tasks(page).inpSearch).toBeVisible();
+  await expect(shell(page).selWorkspace.locator("option:checked"), "The task list should use the selected workspace").toHaveText(WORKSPACE);
+  await expect(tasks(page).inpSearch, "The task search should be visible").toBeVisible();
 }
 
 /** Searches across everyone in the workspace and returns the matching task row. */
@@ -60,10 +60,10 @@ export async function findTaskRow(page, title) {
 export async function openTask(page, title) {
   return test.step("Find and open the task", async () => {
     const row = await findTaskRow(page, title);
-    await expect(row).toHaveCount(1);
+    await expect(row, `Exactly one task named "${title}" should be found`).toHaveCount(1);
     await taskRow(row, title).btnOpen.click();
     const dialog = taskDialog(page).dlg;
-    await expect(dialog).toBeVisible();
+    await expect(dialog, `Opening "${title}" should display its task dialog`).toBeVisible();
     return { row, dialog };
   });
 }

@@ -239,6 +239,8 @@ The report has two views:
 
 Each run adds a line to `allure-history.jsonl`, which feeds the trend charts. Delete that file to reset the history.
 
+API results include a scenario description and HTTP method, path and response status for each request. Request bodies, query strings and credentials are not included in these steps. An HTTP step records the response, not whether that response was expected; the test's assertions determine the result. On failure, pytest includes the assertion's expected and actual values and captured request context. Playwright assertions include a plain-language expectation alongside the framework's expected and actual values.
+
 The Allure CLI is installed through npm, so Java isn't needed. `npm run test:all` also removes the Google Analytics tag that Allure 3 adds to its reports, so viewing a report never contacts a third party.
 
 ### Backend API tests
