@@ -1235,7 +1235,11 @@ def update_project(
             "after": payload.dict(),
         },
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="That project already exists.")
     db.refresh(project)
     return project_response(project)
 
@@ -1260,6 +1264,101 @@ def delete_project(
         details={"name": project.name},
     )
     db.delete(project)
+    db.commit()
+
+
+@app.get(
+    "/api/teams/{team_id}/project-resources",
+    response_model=List[schemas.ProjectResourceResponse],
+)
+def list_project_resources(
+    team_id: int,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    require_team_membership(db, team_id, user.id)
+    rows = (
+        db.query(models.ProjectResource, models.TeamMembership.user_id)
+        .join(models.Project, models.Project.id == models.ProjectResource.project_id)
+        .join(models.TeamMembership, models.TeamMembership.id == models.ProjectResource.membership_id)
+        .filter(models.Project.team_id == team_id, models.TeamMembership.team_id == team_id)
+        .all()
+    )
+    return [
+        {"project_id": resource.project_id, "user_id": user_id, "weekly_hours": resource.weekly_hours}
+        for resource, user_id in rows
+    ]
+
+
+@app.put(
+    "/api/projects/{project_id}/resources/{member_user_id}",
+    response_model=schemas.ProjectResourceResponse,
+)
+def update_project_resource(
+    project_id: int,
+    member_user_id: int,
+    payload: schemas.ProjectResourceUpdate,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    require_team_manager(db, project.team_id, user.id)
+    membership = get_membership(db, project.team_id, member_user_id)
+    if membership is None:
+        raise HTTPException(status_code=422, detail="Choose a member of this workspace.")
+    resource = db.query(models.ProjectResource).filter(
+        models.ProjectResource.project_id == project_id,
+        models.ProjectResource.membership_id == membership.id,
+    ).first()
+    previous = resource.weekly_hours if resource else None
+    if resource is None:
+        resource = models.ProjectResource(project_id=project_id, membership_id=membership.id)
+        db.add(resource)
+    resource.weekly_hours = payload.weekly_hours
+    record_audit(
+        db, "project_resource_updated", "project", entity_id=project_id,
+        team_id=project.team_id, actor_user_id=user.id,
+        details={"user_id": member_user_id, "before": previous, "after": payload.weekly_hours},
+    )
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The project resource was changed concurrently. Try again.")
+    return {"project_id": project_id, "user_id": member_user_id, "weekly_hours": payload.weekly_hours}
+
+
+@app.delete("/api/projects/{project_id}/resources/{member_user_id}", status_code=204)
+def delete_project_resource(
+    project_id: int,
+    member_user_id: int,
+    user=Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project = db.query(models.Project).filter(models.Project.id == project_id).first()
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    require_team_manager(db, project.team_id, user.id)
+    resource = (
+        db.query(models.ProjectResource)
+        .join(models.TeamMembership, models.TeamMembership.id == models.ProjectResource.membership_id)
+        .filter(
+            models.ProjectResource.project_id == project_id,
+            models.TeamMembership.team_id == project.team_id,
+            models.TeamMembership.user_id == member_user_id,
+        )
+        .first()
+    )
+    if resource is None:
+        raise HTTPException(status_code=404, detail="Project resource not found.")
+    record_audit(
+        db, "project_resource_removed", "project", entity_id=project_id,
+        team_id=project.team_id, actor_user_id=user.id,
+        details={"user_id": member_user_id, "weekly_hours": resource.weekly_hours},
+    )
+    db.delete(resource)
     db.commit()
 
 

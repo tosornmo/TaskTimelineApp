@@ -209,6 +209,19 @@ class TeamMemberCapacity(Base):
     user = relationship("User")
 
 
+class ProjectResource(Base):
+    __tablename__ = "project_resources"
+    __table_args__ = (
+        UniqueConstraint("project_id", "membership_id", name="uq_project_resource_member"),
+        Index("ix_project_resources_membership", "membership_id"),
+    )
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
+    membership_id = Column(Integer, ForeignKey("team_memberships.id", ondelete="CASCADE"), nullable=False)
+    weekly_hours = Column(Float, nullable=False)
+
+
 class TaskClosureApproval(Base):
     __tablename__ = "task_closure_approvals"
     __table_args__ = (Index("ix_task_closure_approvals_task_status", "task_id", "status"),)

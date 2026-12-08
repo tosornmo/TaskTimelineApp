@@ -150,6 +150,12 @@ The database schema is created and migrated automatically when the API starts.
 
 Select **Board** in the sidebar for a Kanban view of the current workspace. Columns follow the workspace's configured statuses, including completed and cancelled tasks. Search or switch between **Everyone** and **My tasks**; use **Show more** to load additional cards in a column. Open a card to edit its details, or move it by dragging or using its **Move to** menu. Moves are subject to the same permissions, workflow, dependency and approval rules as the task editor; the board displays any errors returned by the API.
 
+### Projects and departments
+
+Workspace administrators and managers can open **Projects** in the sidebar to browse and search the Projects and Departments lists. Select a row to edit it, or use **New project** or **New department** to create one. Project entries show their department, program and risk level; the project form also manages risk details. Deleting a project leaves its name on linked tasks as legacy text, while deleting a department removes its links from projects and tasks.
+
+After creating a project, open it to add workspace members as resources and set their allocated hours per week. Resource changes are saved separately from project details. The project form and **Capacity** show each member's total project allocation against their workspace weekly capacity and warn when it is exceeded; over-allocation is allowed. Project allocations are independent of task effort and do not change the existing planned-effort utilization calculation. Removing a resource, project, or workspace member removes the associated allocation.
+
 ### Run the parts separately
 
 Use one terminal per process, each with the virtual environment activated:

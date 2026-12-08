@@ -83,6 +83,14 @@ export const api = {
     }),
   deleteProject: (projectId) =>
     request(`/projects/${projectId}`, { method: "DELETE" }),
+  projectResources: (teamId) => request(`/teams/${teamId}/project-resources`),
+  saveProjectResource: (projectId, userId, payload) =>
+    request(`/projects/${projectId}/resources/${userId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteProjectResource: (projectId, userId) =>
+    request(`/projects/${projectId}/resources/${userId}`, { method: "DELETE" }),
   teamCapacity: (teamId) => request(`/teams/${teamId}/capacity`),
   updateMemberCapacity: (teamId, userId, payload) =>
     request(`/teams/${teamId}/members/${userId}/capacity`, {

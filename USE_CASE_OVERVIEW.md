@@ -47,7 +47,7 @@ Register or sign in locally, enter a workspace in which the user is a member, an
 **Actors:** Administrator, Manager. **Requirements:** 3.1, 9.  
 Create a workspace, add registered members, manage workspace roles, and organize work using departments, projects and programs. Prevent unauthorized administration and avoid leaving a workspace without an administrator.
 
-- **Status: Partial.** Workspaces, membership, roles, departments and projects are supported; users must register before being added and invitation emails are not implemented. Review whether manager administration rights and per-workspace access meet the intended administrator/manager boundaries.
+- **Status: Partial.** Workspaces, membership, roles, departments and projects are supported; users must register before being added and invitation emails are not implemented. Projects, departments and project resource allocations are detailed in UC-20–24. Review whether manager administration rights and per-workspace access meet the intended administrator/manager boundaries.
 
 ### Task lifecycle
 
@@ -87,7 +87,7 @@ Link tasks using Finish-to-Start, Start-to-Start, Finish-to-Finish, Blocked By o
 **Actors:** Task participants, Manager, Administrator. **Requirements:** 4.1, 4.2, 5.  
 Enter estimated and remaining hours, log actual hours, configure weekly capacity for members, and compare planned work and actual effort with capacity. Highlight overload.
 
-- **Status: Partial.** Effort entries, capacity and overload calculations exist. Planned remaining effort is allocated across non-Observer assignees; reported actual effort uses the last seven days. The requirements also call for planned and actual finish dates: the task has a due date and reports infer completion from history, but an explicit actual finish date was not identified. Agree time periods, allocation and historical capacity rules.
+- **Status: Partial.** Effort entries, capacity and overload calculations exist. Planned remaining effort is allocated across non-Observer assignees; reported actual effort uses the last seven days. Project resource allocations are separate weekly commitments and do not alter task-effort utilization (UC-23–24). The requirements also call for planned and actual finish dates: the task has a due date and reports infer completion from history, but an explicit actual finish date was not identified. Agree time periods, allocation and historical capacity rules.
 
 **UC-09 — Find and view tasks**  
 **Actors:** All users. **Requirements:** 10.  
@@ -164,23 +164,65 @@ Use AI-assisted prioritization, risk prediction, natural-language task creation,
 
 - **Status: Deferred.** Define business value, data, oversight and acceptance criteria before implementation.
 
+### Projects, departments and resource allocation
+
+**UC-20 — Browse and find projects and departments**
+
+**Actors:** Administrator, Manager. **Requirements:** 3.1, 9, 10.
+
+Open Projects for the selected workspace. Switch between the Projects and Departments lists, search by name (and, for projects, department or program), and open an entry for editing. Project rows show department, program and risk level; department rows show the number of linked projects. Empty and no-match states are distinguished.
+
+- **Status: Available** for the manager/administrator UI. The API permits workspace members to read the lists, while the management page is limited to managers and administrators. Data is scoped to the selected workspace.
+
+**UC-21 — Create, edit and delete projects**
+
+**Actors:** Administrator, Manager. **Requirements:** 3.1, 5, 9.
+
+Create a project with a name and optional department, program and risk details. Open a listed project to edit it; save changes or cancel, with confirmation before discarding unsaved edits. Names must be unique within the workspace; a department and risk owner must belong to it, and risk values must use configured lookups. Confirm deletion; linked tasks retain the project name as legacy text, and project allocations are removed.
+
+- **Status: Available** for project details and deletion. Changes are audited; linked task names are updated when a project is renamed. Project resources are managed separately after the project has been created (UC-23).
+
+**UC-22 — Create, rename and delete departments**
+
+**Actors:** Administrator, Manager. **Requirements:** 3.1, 9.
+
+Create a department, open a listed department to rename it, or confirm deletion. Require a nonblank workspace-unique name. Deleting a department removes its links from projects and tasks without deleting those records. Reject unauthorized changes.
+
+- **Status: Available.** Department changes are audited; the list and project choices reflect saved changes.
+
+**UC-23 — Assign project resources and weekly allocations**
+
+**Actors:** Administrator, Manager. **Requirements:** 4.1, 4.2, 5, 9.
+
+Open a saved project and add existing workspace members as resources, with an allocation from 0 to 168 hours per week for each. Update or remove an allocation; project detail edits and resource changes save separately. The system rejects non-members and unauthorized writes, keeps one allocation per member and project, and records explicit allocation changes in the audit trail. Removing a member or project also removes associated allocations.
+
+- **Status: Available** for current weekly allocations. Allocations have no effective dates or history-based capacity forecast and do not assign the member to tasks. Over-allocation is permitted and highlighted (UC-24).
+
+**UC-24 — Compare project allocations with workspace capacity**
+
+**Actors:** Administrator, Manager. **Requirements:** 4.2, 5.
+
+Set a member's workspace weekly capacity in Capacity. In the project form and Capacity view, compare the sum of that member's project hours in the workspace with the weekly capacity. Warn when the sum exceeds capacity, including for a proposed project allocation, but allow it to be saved. Existing planned task effort and logged effort remain separately displayed.
+
+- **Status: Available** for current workspace members and weekly hours. This is a current allocation comparison, not time-phased forecasting; it does not combine project allocations with task effort or change the task-utilization percentage.
+
 ## Requirements coverage map
 
 | Specification section | Use cases | Review emphasis |
 | --- | --- | --- |
-| 1–2 Purpose and objectives | UC-01–19 | Confirm intended organizational scope and management outcomes. |
-| 3.1 Task creation | UC-02–04 | Mandatory fields, Draft rules, optional fields and creation speed. |
+| 1–2 Purpose and objectives | UC-01–24 | Confirm intended organizational scope and management outcomes. |
+| 3.1 Task creation | UC-02–04, UC-20–22 | Mandatory fields, Draft rules, optional fields, project structure and creation speed. |
 | 3.2 Task management | UC-05–06 | Status lifecycle, changes, attachments and history. |
 | 3.3 Assignment | UC-04, UC-13 | Assignment roles, permissions, history and notifications. |
 | 3.4 Dependencies | UC-06–07 | Semantics, invalid closure and conflicts. |
 | 3.5 Follow-up | UC-05, UC-13, UC-15 | Action logs, progress reports, escalations and history. |
-| 4 Progress and metrics | UC-05, UC-08, UC-11–12 | Finish dates, effort, capacity and metric definitions. |
-| 5 Risk management | UC-08, UC-10–12 | Task/project risk and automated indicators. |
+| 4 Progress and metrics | UC-05, UC-08, UC-11–12, UC-23–24 | Finish dates, effort, project allocation, capacity and metric definitions. |
+| 5 Risk management | UC-08, UC-10–12, UC-21, UC-23–24 | Task/project risk and capacity indicators. |
 | 6 Dashboard and reporting | UC-11–12 | Audiences, scope, standard reports and exports. |
 | 7 Notifications | UC-13–14 | Events, channels, intervals, templates and distribution groups. |
 | 8 Configuration | UC-06, UC-14 | Lookups, workflow, approvals and escalations. |
-| 9 User management | UC-01–02, UC-04 | Roles and administration permissions. |
-| 10 Search and filtering | UC-09 | Required filters, full text and saved views. |
+| 9 User management | UC-01–02, UC-04, UC-20–23 | Roles, project resource membership and administration permissions. |
+| 10 Search and filtering | UC-09, UC-20 | Required filters, full text and saved views. |
 | 11 Audit and compliance | UC-15 | Event coverage, immutability and retention. |
 | 12 Security | UC-01, UC-15–17 | Local access, RBAC, encryption; identity federation and MFA deferred. |
 | 13 Integration | UC-13, UC-16 | APIs, Teams and future systems. |

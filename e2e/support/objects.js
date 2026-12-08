@@ -29,7 +29,7 @@ export function shell(page) {
     lnkBoard: nav.getByRole("link", { name: "Board" }),
     lnkTimeline: nav.getByRole("link", { name: "Timeline" }),
     lnkReports: nav.getByRole("link", { name: "Reports" }),
-    btnProjects: nav.getByRole("button", { name: "Projects" }),
+    btnProjects: nav.getByRole("link", { name: "Projects" }),
     btnCapacity: nav.getByRole("button", { name: "Capacity" }),
     btnConfig: nav.getByRole("button", { name: "Configuration" }),
     btnAudit: nav.getByRole("button", { name: "Audit trail" }),
@@ -208,15 +208,10 @@ export function workspaceDialog(page, name) {
 }
 
 export function projectsDialog(page) {
-  const dlg = page.getByRole("dialog", { name: "Projects & departments" });
+  const dlg = page.getByRole("dialog", { name: /^(Edit project|Create a project)$/ });
   return {
     dlg,
-    btnClose: dlg.getByRole("button", { name: "Close project management" }),
-    inpDepartment: dlg.getByPlaceholder("New department"),
-    btnAddDepartment: dlg.locator(".project-inline-form").first().getByRole("button", { name: "Add" }),
-    inpDepartmentName: (name) => dlg.getByLabel(`Department name ${name}`),
-    btnDeleteDepartment: (name) => dlg.getByRole("button", { name: `Delete ${name}`, exact: true }),
-    selProject: field(dlg, "Existing projects"),
+    btnClose: dlg.getByRole("button", { name: "Close project form" }),
     field: (label) => field(dlg.locator(".project-form"), label),
     btnCreate: dlg.getByRole("button", { name: "Create project" }),
     btnSave: dlg.getByRole("button", { name: "Save project" }),

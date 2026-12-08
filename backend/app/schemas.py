@@ -509,6 +509,22 @@ class ProjectResponse(BaseModel):
     risk_owner: Optional[str] = None
 
 
+class ProjectResourceUpdate(BaseModel):
+    weekly_hours: float
+
+    @validator("weekly_hours")
+    def validate_weekly_hours(cls, value):
+        if not 0 <= value <= 168:
+            raise ValueError("Project allocation must be between 0 and 168 hours per week.")
+        return value
+
+
+class ProjectResourceResponse(BaseModel):
+    project_id: int
+    user_id: int
+    weekly_hours: float
+
+
 class TaskEffortCreate(BaseModel):
     hours: float
     note: constr(max_length=500) = ""
