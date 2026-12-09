@@ -18,3 +18,4 @@ allure-results/
 allure-report/
 allure-history.jsonl
 .pytest_cache/
+.daymark-control/

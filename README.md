@@ -146,6 +146,29 @@ Open http://127.0.0.1:5173 and create an account, or sign in as a demo user. Pre
 
 The database schema is created and migrated automatically when the API starts.
 
+### Local control panel
+
+Instead of `npm run dev`, run this from the repository root on macOS or Windows:
+
+```bash
+npm run control
+```
+
+Open **http://127.0.0.1:5400**. This starts the API, frontend and notification worker and serves the existing Allure report without a separate Allure server. The panel provides:
+
+| Control | Behavior |
+| --- | --- |
+| Start services | Starts the API on 8000, frontend on 5173 and notification worker. Shows process state and API/frontend readiness. |
+| Stop services | Stops only processes started by the panel, including their child processes. Keeps the panel and saved reports available. |
+| Rebuild & restart | Runs the frontend production build, then restarts the development services. If the build fails, existing services are left running. Does not install dependencies, reset data or seed the database. |
+| Run all tests | Runs frontend/control-panel unit tests, backend API tests and Playwright, then regenerates Allure. Shows per-suite progress, pass/fail counts and logs. |
+
+Use the panel links to open Daymark, API documentation, the Allure report or the Allure dashboard. Reports reflect the last generated run; refresh their tab when tests finish. Test results are saved in `.daymark-control/test-status.json`, so the latest status survives a panel restart. Logs show the latest 300 output chunks for the current panel session. API code changes require a restart; the frontend retains Vite hot reload.
+
+Stop any existing `npm run dev` or separately started API/frontend before switching to the panel. Occupied service ports are reported; the panel does not adopt or kill unrelated services. Actions run one at a time; the test runner also prevents overlapping combined test runs. Tests use the isolated database on ports 8100/5190 and do not reset your development data.
+
+Press `Ctrl+C` in the panel terminal to close the panel and its managed processes. The panel binds to loopback only and requires a per-session token for actions. It is a trusted-local-development tool, not a production administration interface; do not expose it through a public proxy. Set `DAYMARK_CONTROL_PORT` to change the panel port (for example `DAYMARK_CONTROL_PORT=5500 npm run control` on macOS, or `$env:DAYMARK_CONTROL_PORT="5500"; npm run control` in PowerShell).
+
 ### Task board
 
 Select **Board** in the sidebar for project swimlanes in the current workspace. Expand a project to see its configured status columns, including completed and cancelled tasks. **No project** includes unlinked tasks (including legacy project text) and starts expanded; other lanes load cards only when expanded. Search or switch between **Everyone** and **My tasks**; use **Show more** to load additional cards in a column. Drag between statuses within the same project or use a card's **Move to** menu. To change projects, edit the task. All moves retain the task editor's permission, workflow, dependency and approval checks.
@@ -232,7 +255,7 @@ There are three test suites, and one command runs them all and gathers the resul
 
 | Suite | Layer | Location | Run on its own |
 | --- | --- | --- | --- |
-| Frontend unit tests | unit | `frontend/tests/` | `npm test` |
+| Frontend and control-panel unit tests | unit | `frontend/tests/`, `scripts/tests/` | `npm test` |
 | Backend API tests | integration | `backend/tests/` | `npm run test:api` (venv active) |
 | UI end-to-end tests | e2e | `e2e/tests/` | `npm run test:e2e` |
 

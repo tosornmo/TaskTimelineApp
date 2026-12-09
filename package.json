@@ -4,9 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "control": "node scripts/control-panel.mjs",
     "dev": "concurrently -k -n api,web,worker -c blue,green,yellow \"node scripts/python.mjs -m uvicorn app.main:app --app-dir backend --reload\" \"vite --host 127.0.0.1\" \"node scripts/python.mjs backend/run_scheduler.py\"",
     "build": "vite build",
-    "test": "node --test frontend/tests/*.test.js",
+    "test": "node --test frontend/tests/*.test.js scripts/tests/*.test.mjs",
     "preview": "vite preview --host 127.0.0.1",
     "test:e2e": "playwright test",
     "allure:open": "allure open allure-report",
