@@ -48,7 +48,7 @@ All factories below come from `../support/objects.js` when imported by a test in
 
 1. Follow the [setup instructions](../README.md#6-test), including `npx playwright install chromium`.
 2. Add a `*.spec.js` file under `e2e/tests/`. The `chromium` project automatically runs the `setup` project first, which signs in as the seeded demo administrator and selects Northwind. Its browser context starts with that stored session.
-3. Use factories for locators, `test.step` for meaningful actions, and `expect` with a descriptive message for observable outcomes. Playwright reports that message with the expected and actual values. This read-only example searches for a unique non-existent task:
+3. Every test must set Allure epic `UI end-to-end`, a descriptive feature, and layer `e2e` so it appears in the E2E report group and testing pyramid. For files covering one feature, set these in `test.beforeEach` (see `tests/capacity-planning.spec.js`); for mixed-feature files, set them at the start of each test. Use factories for locators, `test.step` for meaningful actions, and `expect` with a descriptive message for observable outcomes. Playwright reports that message with the expected and actual values. This read-only example searches for a unique non-existent task:
 
    ```js
    import { expect, test } from "@playwright/test";

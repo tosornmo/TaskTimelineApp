@@ -1,6 +1,13 @@
 import { expect, test } from "@playwright/test";
+import * as allure from "allure-js-commons";
 import { isoDate, storedSession } from "../support/daymark.js";
 import { shell } from "../support/objects.js";
+
+test.beforeEach(async () => {
+  await allure.epic("UI end-to-end");
+  await allure.feature("Capacity, time and forecasting");
+  await allure.layer("e2e");
+});
 
 test("seeded project views expose complete forecasts and contrasting budget scenarios", async ({ page, request }) => {
   const { token, teamId } = storedSession();

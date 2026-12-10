@@ -98,6 +98,9 @@ test("search for a missing task", async ({ page }) => {
 });
 
 test("create and edit projects and departments", async ({ page }) => {
+  await allure.epic("UI end-to-end");
+  await allure.feature("Projects and departments");
+  await allure.layer("e2e");
   const suffix = Date.now();
   const department = `E2E department ${suffix}`;
   const renamedDepartment = `${department} renamed`;
