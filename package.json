@@ -11,12 +11,14 @@
     "preview": "vite preview --host 127.0.0.1",
     "test:e2e": "playwright test",
     "allure:open": "allure open allure-report",
+    "allure:generate": "node scripts/generate-allure-report.mjs",
     "test:api": "node scripts/python.mjs -m pytest",
     "test:all": "node scripts/run-all-tests.mjs",
     "sonar:up": "docker compose -f compose.sonar.yml up -d sonarqube",
     "sonar:scan": "node scripts/sonar-scan.mjs",
     "sonar:stop": "docker compose -f compose.sonar.yml stop",
-    "security:zap": "node scripts/zap-scan.mjs"
+    "security:zap": "node scripts/zap-scan.mjs",
+    "test:performance": "node scripts/performance-tests.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.3",

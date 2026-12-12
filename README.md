@@ -302,6 +302,37 @@ API results include a scenario description and HTTP method, path and response st
 
 The Allure CLI is installed through npm, so Java isn't needed. `npm run test:all` also removes the Google Analytics tag that Allure 3 adds to its reports, so viewing a report never contacts a third party.
 
+### Opt-in simulated network performance
+
+Run from the control dashboard with **Run performance tests**, or use:
+
+```bash
+npm run test:performance -- all 5
+npm run test:performance -- constrained 3
+```
+
+The dashboard button uses the selected network profile and sample count; constrained/slow selections include baseline for comparison. The inputs lock during the run, and the chosen context is shown and saved with the results. Restart `npm run control` after backend control-panel changes; a still-running older dashboard cannot execute newly added actions. An open page refreshes its control token before actions, so a dashboard restart does not require reselecting the test context. A token rotated between refresh and POST is retried once; origin checks remain enforced. Refresh the browser once after frontend control-panel changes. Launch errors remain visible until the next action.
+
+These tests remain opt-in and are not executed by **Run all tests**. They work without Docker on macOS and Windows, using the existing Python environment and Playwright Chromium installation.
+
+| Profile | Added latency | Download | Upload |
+| --- | --- | --- | --- |
+| `baseline` | 0 ms | Unrestricted | Unrestricted |
+| `constrained` | 100 ms | 5 Mbps | 1 Mbps |
+| `slow` | 200 ms | 2 Mbps | 0.5 Mbps |
+
+Select `all`, `baseline`, `constrained`, or `slow`; constrained and slow also run baseline for comparison. Repetitions default to 5 per profile and must be 3–20. Mbps uses decimal megabits; Chromium receives bytes/second.
+
+Each run builds its own production frontend, starts an isolated seeded API on **8102** and preview on **5192**, and measures seven journeys: cold login screen, login to Overview, task creation, task search, Board readiness, moving a task, and Reports readiness. Each sample starts a fresh browser context; calibration and the cold login screen disable browser caching, while later SPA actions enable it. Calibration records observed ping and effective download/upload rates, including protocol overhead; configured rates are not claims of achieved rates.
+
+Reports in `performance-results/<run-id>/` contain median, nearest-rank p95, sample counts and baseline deltas, API request timings/failures/cancellations, screenshots taken after measured actions, and type-strict before/expected/actual correctness checks. The dashboard shows progress and links to HTML, raw JSON and screenshots; results survive dashboard restarts. Small-sample p95 is exploratory, often the maximum. **Timing is report-only**, not a pass/fail threshold; correctness, infrastructure and cleanup failures fail the run.
+
+Every completed performance run also writes Allure results and regenerates the combined report, preserving existing ordinary test results. In Allure's **Performance** epic, each profile/sample contains journey screenshots, named before/expected/actual checks, and raw calibration/request evidence. **Graphs and run summary** has three expandable PNG attachments: per-journey median/p95 comparisons and baseline deltas; configured versus observed latency/download/upload calibration; and median/p95 trends across the latest ten passing performance runs. Axes are independent per panel, sample counts are shown, and missing measurements are never treated as zero. Failed samples remain visible but do not enter timing distributions; failed runs do not enter passing-run trends.
+
+Open with `npm run allure:open`, or use the dashboard's Allure link. `npm run allure:generate` rebuilds the report from saved results without executing tests and imports the latest completed performance run (including older saved runs). Subsequent `npm run test:all` runs retain that latest performance suite without rerunning performance tests. Performance history comes from the retained `performance-results/` summaries, separate from Allure's suite-duration history; removing those run directories removes their graph history. Shared reporting operations reject concurrent test/report generation, and generated reports retain the existing telemetry removal.
+
+Each sample deletes its created task and project, keeping those workload counts stable; the entire temporary database and build are removed afterward. Existing development services and data are not modified. A separate lock prevents concurrent performance runs. These are browser-level bandwidth/latency simulations, **not packet jitter, packet loss or concurrent-user load tests**. Jitter via Toxiproxy is deferred.
+
 ### Backend API tests
 
 These are written with `unittest` and run through FastAPI's test client against a temporary database. They cover authentication, permissions, workflow rules, dependencies, reports, search, notifications, effort and audit. Run them with either runner:

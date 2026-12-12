@@ -20,3 +20,4 @@ allure-history.jsonl
 .pytest_cache/
 .daymark-control/
 security-results/
+performance-results/

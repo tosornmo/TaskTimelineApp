@@ -20,8 +20,8 @@ DATABASE_PATH = DATA_DIR / "daymark-e2e.db"
 
 
 def database_name(value):
-    if not re.fullmatch(r"daymark-(?:e2e|zap-[0-9a-f]{32})\.db", value):
-        raise argparse.ArgumentTypeError("Database name must be daymark-e2e.db or daymark-zap-<32 hex digits>.db")
+    if not re.fullmatch(r"daymark-(?:e2e|(?:zap|perf)-[0-9a-f]{32})\.db", value):
+        raise argparse.ArgumentTypeError("Database name must be daymark-e2e.db or daymark-<zap|perf>-<32 hex digits>.db")
     return value
 
 

@@ -7,6 +7,7 @@ from e2e.start_api import database_name, reset_database
 
 def test_security_database_name_cannot_target_other_files():
     assert database_name("daymark-zap-" + "a" * 32 + ".db").endswith(".db")
+    assert database_name("daymark-perf-" + "b" * 32 + ".db").endswith(".db")
     for value in ("../daymark-e2e.db", "daymark-zap-other.db", "tasks.db"):
         with pytest.raises(argparse.ArgumentTypeError):
             database_name(value)

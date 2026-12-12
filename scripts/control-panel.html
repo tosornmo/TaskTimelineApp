@@ -9,7 +9,7 @@
     body { max-width: 1150px; margin: auto; padding: 32px 20px; }
     h1 { margin-bottom: 6px; } p { color: #486078; }
     nav, .actions { display: flex; gap: 12px; flex-wrap: wrap; margin: 22px 0; align-items: center; }
-    a { color: #075fb0; } button, select { font: inherit; padding: 10px 16px; border: 1px solid #bac9d8; border-radius: 7px; background: white; cursor: pointer; }
+    a { color: #075fb0; } button, select, input { font: inherit; padding: 10px 16px; border: 1px solid #bac9d8; border-radius: 7px; background: white; cursor: pointer; }
     button:disabled { opacity: .5; cursor: wait; } button:first-child { background: #075fb0; color: white; }
     .cards { display: grid; grid-template-columns: repeat(auto-fit,minmax(170px,1fr)); gap: 12px; }
     article, section { background: white; padding: 18px; border: 1px solid #d5dfe9; border-radius: 10px; }
@@ -56,6 +56,25 @@
     <small>Security scans are opt-in, never part of Run all tests. On Windows, Docker actions remain unavailable until Docker's Linux engine is running. ZAP alerts and the SonarQube quality gate are reported separately from scan execution.</small>
   </section>
   <section>
+    <h2>Simulated network performance</h2>
+    <div class="actions">
+      <label for="performance-profile">Network profile</label>
+      <select id="performance-profile">
+        <option value="all">All profiles</option><option value="baseline">Baseline only</option>
+        <option value="constrained">Constrained + baseline</option><option value="slow">Slow + baseline</option>
+      </select>
+      <label for="performance-repeats">Samples per profile</label>
+      <input id="performance-repeats" type="number" min="3" max="20" step="1" required value="5">
+      <button data-action="performance">Run performance tests</button>
+    </div>
+    <p id="performance-status">No performance run recorded.</p>
+    <p id="performance-context"></p>
+    <a id="performance-report" hidden target="_blank" rel="noopener">Latest performance report and measurements</a>
+    <a href="/reports/awesome/" target="_blank" rel="noopener">Allure: Performance suite, evidence and graphs</a>
+    <table><thead><tr><th>Profile / journey</th><th>Samples</th><th>Median ms</th><th>p95 ms</th><th>Baseline delta ms</th></tr></thead><tbody id="performance-metrics"></tbody></table>
+    <small>Each completed run regenerates Allure; select the Performance epic and open Graphs and run summary for comparison, calibration and history graphs. Opt-in production-build browser tests; no Docker needed on macOS or Windows. Measures bandwidth and latency, not jitter or concurrent-user load. Timing is report-only; correctness failures fail the run. Small-sample p95 is exploratory.</small>
+  </section>
+  <section>
     <h2>Latest test run</h2>
     <p id="run">No test run recorded by this version yet.</p>
     <table><thead><tr><th>Suite</th><th>Status</th><th>Results</th></tr></thead><tbody id="suites"></tbody></table>
@@ -63,22 +82,47 @@
   </section>
   <section>
     <label for="source">Logs</label>
-    <select id="source"><option value="">All processes</option><option>api</option><option>web</option><option>worker</option><option>build</option><option>tests</option><option>sonar-start</option><option>sonar-stop</option><option>sonar-scan</option><option>zap</option><option>panel</option></select>
+    <select id="source"><option value="">All processes</option><option>api</option><option>web</option><option>worker</option><option>build</option><option>tests</option><option>performance</option><option>sonar-start</option><option>sonar-stop</option><option>sonar-scan</option><option>zap</option><option>panel</option></select>
     <pre id="logs" aria-label="Process logs"></pre>
     <small>Shows the latest 300 output chunks for this panel session. Ctrl+C in the terminal closes the panel and its managed processes.</small>
   </section>
   <script>
     const token = "__CONTROL_TOKEN__";
-    const labels = { api: "Backend API", web: "Frontend", worker: "Notification worker", build: "Build", tests: "Test runner", "sonar-start": "SonarQube start", "sonar-stop": "SonarQube stop", "sonar-scan": "Static analysis", zap: "Passive ZAP" };
+    let activeToken = token;
+    const labels = { api: "Backend API", web: "Frontend", worker: "Notification worker", build: "Build", tests: "Test runner", performance: "Performance tests", "sonar-start": "SonarQube start", "sonar-stop": "SonarQube stop", "sonar-scan": "Static analysis", zap: "Passive ZAP" };
     let latest;
+    let submitting = null;
+    let actionError = "";
     const el = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
+    async function refreshControlToken() {
+      const response = await fetch("/", { cache: "no-store" });
+      if (!response.ok) throw new Error(`Cannot refresh control token: HTTP ${response.status}`);
+      const match = (await response.text()).match(/const token = "([a-f0-9]{64})"/);
+      if (!match) throw new Error("Cannot refresh control token. Reload the control panel.");
+      if (match[1] !== activeToken) activeToken = match[1];
+    }
+    async function requestAction(url) {
+      await refreshControlToken();
+      const send = () => fetch(url, { method: "POST", headers: { "X-Control-Token": activeToken } });
+      let response = await send();
+      let result = await response.json();
+      if (response.status === 403 && result.error === "Invalid control token or origin.") {
+        const rejectedToken = activeToken;
+        await refreshControlToken();
+        if (activeToken !== rejectedToken) {
+          response = await send();
+          result = await response.json();
+        }
+      }
+      return { response, result };
+    }
     function render(data) {
       latest = data;
-      document.querySelector("#error").textContent = data.lastError || "";
+      document.querySelector("#error").textContent = actionError || data.lastError || "";
       document.querySelector("#notice").textContent = data.operation ? `${data.operation} in progress...` : "Ready";
       const security = data.security;
       document.querySelectorAll("[data-action]").forEach(button => {
-        button.disabled = Boolean(data.operation) || (button.hasAttribute("data-docker") && !security?.docker.available)
+        button.disabled = Boolean(data.operation || submitting) || (button.hasAttribute("data-docker") && !security?.docker.available)
           || (button.dataset.action === "sonar-scan" && !security?.sonar.ready);
         button.title = button.hasAttribute("data-docker") && !security?.docker.available ? security?.docker.reason || "Checking Docker" : "";
       });
@@ -95,6 +139,34 @@
       const zapLink = document.querySelector("#zap-report");
       zapLink.hidden = !zap?.report;
       if (zap?.report) zapLink.href = zap.report;
+      const performance = data.performance;
+      const measured = performance?.result;
+      const runner = data.services.performance;
+      const running = ["starting", "running"].includes(runner?.state);
+      const failedToStart = runner?.state === "failed" && runner.context && measured?.pid !== runner.pid
+        && (!measured || runner.startedAt > measured.startedAt);
+      const context = running || failedToStart ? runner.context : measured?.context || runner?.context;
+      document.querySelector("#performance-context").textContent = context
+        ? `Run context: ${context.profiles.join(" + ")} - ${context.repeats} samples per profile` : "";
+      for (const selector of ["#performance-profile", "#performance-repeats"]) {
+        document.querySelector(selector).disabled = submitting === "performance" || data.operation === "performance";
+      }
+      document.querySelector("#performance-status").textContent = failedToStart
+        ? "failed - selected performance run did not start; inspect logs"
+        : running && measured?.pid !== runner.pid
+        ? `${runner.state} - preparing selected performance run`
+        : measured
+        ? `${measured.state} - ${measured.completed}/${measured.total} samples${measured.error ? `: ${measured.error}` : ""}`
+        : "No performance run recorded.";
+      const performanceLink = document.querySelector("#performance-report");
+      performanceLink.hidden = !performance?.report;
+      if (performance?.report) performanceLink.href = performance.report;
+      const performanceRows = document.querySelector("#performance-metrics"); performanceRows.replaceChildren();
+      for (const metric of measured?.summaries || []) {
+        const row = el("tr", "");
+        for (const value of [`${metric.profile} / ${metric.metric}`, metric.samples, metric.medianMs.toFixed(1), metric.p95Ms.toFixed(1), metric.deltaMs?.toFixed(1) ?? "n/a"]) row.append(el("td", value));
+        performanceRows.append(row);
+      }
       const cards = document.querySelector("#services"); cards.replaceChildren();
       for (const [name, service] of Object.entries(data.services)) {
         const card = el("article", ""); card.append(el("h2", labels[name] || name));
@@ -122,13 +194,24 @@
     }
     document.querySelector("#source").onchange = renderLogs;
     document.querySelectorAll("[data-action]").forEach(button => button.onclick = async () => {
+      if (button.dataset.action === "performance" && !document.querySelector("#performance-repeats").reportValidity()) return;
+      actionError = "";
       document.querySelector("#error").textContent = "";
+      submitting = button.dataset.action;
+      if (latest) render(latest);
       try {
-        const response = await fetch(`/api/actions/${button.dataset.action}`, { method: "POST", headers: { "X-Control-Token": token } });
-        const result = await response.json();
+        const query = button.dataset.action === "performance" ? `?${new URLSearchParams({ profile: document.querySelector("#performance-profile").value, repeats: document.querySelector("#performance-repeats").value })}` : "";
+        const { response, result } = await requestAction(`/api/actions/${button.dataset.action}${query}`);
+        if (response.status === 404 && button.dataset.action === "performance") throw new Error("The running control panel does not support performance tests. Restart the control panel to load the updated backend.");
         if (!response.ok) throw new Error(result.error);
         await update();
-      } catch (error) { document.querySelector("#error").textContent = error.message; }
+      } catch (error) {
+        actionError = error.message;
+        document.querySelector("#error").textContent = actionError;
+      } finally {
+        submitting = null;
+        if (latest) render(latest);
+      }
     });
     async function update() {
       try {

@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
+import { runInNewContext } from "node:vm";
 import { createControlPanel } from "../control-panel.mjs";
 
 async function fixture(t, overrides = {}, options = {}) {
@@ -19,6 +21,23 @@ async function fixture(t, overrides = {}, options = {}) {
   const port = await panel.listen();
   t.after(async () => { await panel.close(); rmSync(root, { recursive: true, force: true }); });
   return { panel, root, url: `http://127.0.0.1:${port}` };
+}
+
+function actionClient(html, fetch) {
+  const token = html.match(/const token = "([a-f0-9]+)"/)[1];
+  const helpers = html.match(/    async function refreshControlToken\(\) \{[\s\S]*?(?=    function render\(data\))/)[0];
+  return runInNewContext(`let activeToken = ${JSON.stringify(token)};\n${helpers}\nrequestAction`, { fetch });
+}
+
+async function waitForOperation(panel) {
+  const deadline = Date.now() + 5000;
+  let state = await panel.snapshot();
+  while (state.operation && Date.now() < deadline) {
+    await delay(10);
+    state = await panel.snapshot();
+  }
+  assert.equal(state.operation, null, "Panel action should finish");
+  return state;
 }
 
 test("panel starts, rebuilds and stops only its managed services", async (t) => {
@@ -58,6 +77,80 @@ test("actions require a local control token and reject concurrent or unknown ope
   assert.equal((await fetch(`${url}/api/actions/stop`, { method: "POST", headers })).status, 409, "Concurrent operations should be rejected");
   await run;
   assert.equal((await fetch(`${url}/api/status`)).status, 200, "The panel should remain responsive");
+});
+
+test("an open page renews its token after a panel restart before running a test once", async (t) => {
+  const previous = await fixture(t);
+  const oldHtml = await (await fetch(previous.url)).text();
+  const current = await fixture(t);
+  const requests = [];
+  const requestAction = actionClient(oldHtml, async (url, options) => {
+    const response = await fetch(new URL(url, current.url), options);
+    requests.push({ url, status: response.status });
+    return response;
+  });
+  const { response } = await requestAction("/api/actions/tests");
+  assert.equal(response.status, 202);
+  assert.deepEqual(requests.map((request) => request.status), [200, 202], "The token must be refreshed before the POST");
+  const state = await waitForOperation(current.panel);
+  assert.equal(state.services.tests.exitCode, 0);
+  assert.equal(state.logs.filter((log) => log.source === "tests" && log.text.includes("Operation complete")).length, 1);
+});
+
+test("a restart between token refresh and POST retries only the rejected action and preserves its context", async (t) => {
+  const previous = await fixture(t);
+  const oldHtml = await (await fetch(previous.url)).text();
+  const current = await fixture(t, {
+    performance: { command: process.execPath, args: ["-e", "console.log('Selected performance run executed')"] },
+  });
+  const posts = [];
+  let bootstraps = 0;
+  const requestAction = actionClient(oldHtml, async (url, options) => {
+    if (url === "/" && ++bootstraps === 1) return new Response(oldHtml);
+    const response = await fetch(new URL(url, current.url), options);
+    if (options?.method === "POST") posts.push({ url, status: response.status });
+    return response;
+  });
+  const url = "/api/actions/performance?profile=slow&repeats=3";
+  const { response } = await requestAction(url);
+  assert.equal(response.status, 202);
+  assert.deepEqual(posts, [{ url, status: 403 }, { url, status: 202 }]);
+  const state = await waitForOperation(current.panel);
+  assert.deepEqual(state.services.performance.context, { profile: "slow", profiles: ["baseline", "slow"], repeats: 3 });
+  assert.equal(state.logs.filter((log) => log.source === "performance" && log.text.includes("Selected performance run executed")).length, 1);
+});
+
+test("token renewal does not bypass origin checks or loop on forbidden requests", async (t) => {
+  const { panel, url } = await fixture(t);
+  const html = await (await fetch(url)).text();
+  let posts = 0;
+  const requestAction = actionClient(html, async (relative, options) => {
+    if (options?.method === "POST") {
+      posts++;
+      options.headers.Origin = "https://example.com";
+    }
+    return fetch(new URL(relative, url), options);
+  });
+  const { response, result } = await requestAction("/api/actions/tests");
+  assert.equal(response.status, 403);
+  assert.equal(result.error, "Invalid control token or origin.");
+  assert.equal(posts, 1);
+  assert.equal((await panel.snapshot()).services.tests.pid, undefined);
+});
+
+test("token refresh failures are explicit and never launch an action", async (t) => {
+  const { panel, url } = await fixture(t);
+  const html = await (await fetch(url)).text();
+  for (const bootstrap of [new Response("Unavailable", { status: 503 }), new Response("<h1>No bootstrap token</h1>")]) {
+    let posts = 0;
+    const requestAction = actionClient(html, async (_url, options) => {
+      if (options?.method === "POST") posts++;
+      return bootstrap;
+    });
+    await assert.rejects(requestAction("/api/actions/tests"), /Cannot refresh control token/);
+    assert.equal(posts, 0);
+  }
+  assert.equal((await panel.snapshot()).services.tests.pid, undefined);
 });
 
 test("test failures retain exit codes and logs and leave controls available", async (t) => {
@@ -188,4 +281,95 @@ test("security run failure and unfinished runs survive dashboard restarts", asyn
   assert.equal(state.services.zap.state, "failed");
   assert.equal(state.services.zap.exitCode, 2);
   assert.equal(state.services["sonar-scan"].state, "interrupted");
+});
+
+test("performance runs without Docker and validates selected profiles and repetitions", async (t) => {
+  const { panel, url } = await fixture(t, {
+    performance: { command: process.execPath, args: ["-e", "console.log(process.env.PERFORMANCE_PROFILE, process.env.PERFORMANCE_REPEATS)"] },
+  });
+  const html = await (await fetch(url)).text();
+  const token = html.match(/const token = "([a-f0-9]+)"/)[1];
+  for (const query of ["profile=invalid", "repeats=2", "repeats=3.5", "repeats=21", "profile="]) {
+    const response = await fetch(`${url}/api/actions/performance?${query}`, { method: "POST", headers: { "X-Control-Token": token } });
+    assert.equal(response.status, 400, query);
+    assert.equal((await panel.snapshot()).services.performance.pid, undefined);
+  }
+  await panel.action("performance", { profile: "slow", repeats: "3" });
+  const state = await panel.snapshot();
+  assert.equal(state.security.docker.available, false);
+  assert.equal(state.services.performance.exitCode, 0);
+  assert.deepEqual(state.services.performance.context, { profile: "slow", profiles: ["baseline", "slow"], repeats: 3 });
+  assert.ok(state.logs.some((log) => log.source === "performance" && log.text.includes("slow 3")));
+});
+
+test("performance HTTP actions run the chosen context and persist it without Docker", async (t) => {
+  const { panel, root, url } = await fixture(t, {
+    performance: { command: process.execPath, args: ["-e", "console.log(JSON.stringify({profile:process.env.PERFORMANCE_PROFILE,repeats:process.env.PERFORMANCE_REPEATS}));const fs=require('node:fs');const timer=setInterval(()=>{if(fs.existsSync('finish-performance'))clearInterval(timer);},10)"] },
+  });
+  const html = await (await fetch(url)).text();
+  const token = html.match(/const token = "([a-f0-9]+)"/)[1];
+  const response = await fetch(`${url}/api/actions/performance?profile=constrained&repeats=4`, {
+    method: "POST", headers: { "X-Control-Token": token },
+  });
+  assert.equal(response.status, 202);
+  const context = { profile: "constrained", profiles: ["baseline", "constrained"], repeats: 4 };
+  const during = await panel.snapshot();
+  assert.equal(during.operation, "performance");
+  assert.deepEqual(during.services.performance.context, context);
+  writeFileSync(path.join(root, "finish-performance"), "");
+  const after = await waitForOperation(panel);
+  assert.equal(after.services.performance.exitCode, 0);
+  assert.equal(after.security.docker.available, false);
+  assert.deepEqual(after.services.performance.context, context);
+  const output = after.logs.filter((log) => log.source === "performance").map((log) => log.text).join("");
+  assert.match(output, /"profile":"constrained","repeats":"4"/);
+  const saved = JSON.parse(readFileSync(path.join(root, ".daymark-control", "performance.json"), "utf8"));
+  assert.deepEqual(saved.context, context);
+});
+
+test("performance failures and interruptions persist and release the operation lock", async (t) => {
+  const { root, panel } = await fixture(t, {
+    performance: { command: process.execPath, args: ["-e", "console.error('Count expected 1, actual 0');process.exit(2)"] },
+  });
+  await assert.rejects(panel.action("performance"), /Performance tests failed/);
+  const state = await panel.snapshot();
+  assert.equal(state.operation, null);
+  assert.equal(state.services.performance.exitCode, 2);
+  assert.ok(state.logs.some((log) => log.text.includes("Count expected 1, actual 0")));
+  const restarted = createControlPanel({ root, commands: { api: {}, web: {} }, securityProbe: async () => ({ available: false }) });
+  assert.equal((await restarted.snapshot()).services.performance.state, "failed");
+  writeFileSync(path.join(root, ".daymark-control", "performance.json"), JSON.stringify({ state: "running", pid: 0 }));
+  const id = "b".repeat(32);
+  mkdirSync(path.join(root, "performance-results", id), { recursive: true });
+  writeFileSync(path.join(root, "performance-results", id, "summary.json"), JSON.stringify({ state: "running", pid: 0, samples: [1] }));
+  const interrupted = await restarted.snapshot();
+  assert.equal(interrupted.services.performance.state, "interrupted");
+  assert.equal(interrupted.performance.result.state, "interrupted");
+  assert.equal(interrupted.performance.result.samples, undefined);
+});
+
+test("performance reports serve HTML, raw evidence and screenshots but reject other files and symlinks", async (t) => {
+  const { root, panel, url } = await fixture(t);
+  const id = "c".repeat(32);
+  const directory = path.join(root, "performance-results", id);
+  mkdirSync(directory, { recursive: true });
+  const summary = { state: "passed", completed: 9, total: 9, samples: [{ checks: [{ before: 0, expected: 1, actual: 1 }] }] };
+  writeFileSync(path.join(directory, "summary.json"), JSON.stringify(summary));
+  writeFileSync(path.join(directory, "report.html"), "<h1>Performance</h1>");
+  writeFileSync(path.join(directory, "baseline-1-createTask.png"), Buffer.from([1, 2, 3]));
+  const state = await panel.snapshot();
+  assert.equal(state.performance.result.completed, 9);
+  const report = await fetch(`${url}${state.performance.report}`);
+  assert.equal(await report.text(), "<h1>Performance</h1>");
+  assert.match(report.headers.get("content-security-policy"), /^sandbox;/);
+  assert.deepEqual(await (await fetch(`${url}/performance-reports/${id}/summary.json`)).json(), summary);
+  assert.equal((await fetch(`${url}/performance-reports/${id}/baseline-1-createTask.png`)).headers.get("content-type"), "image/png");
+  for (const file of ["unknown.png", "dist/index.html", "%2e%2e%2fpackage.json"]) {
+    assert.equal((await fetch(`${url}/performance-reports/${id}/${file}`)).status, 403);
+  }
+  if (process.platform !== "win32") {
+    writeFileSync(path.join(root, "private.json"), '{"private":true}');
+    symlinkSync(path.join(root, "private.json"), path.join(directory, "slow-1-createTask.png"));
+    assert.equal((await fetch(`${url}/performance-reports/${id}/slow-1-createTask.png`)).status, 403);
+  }
 });

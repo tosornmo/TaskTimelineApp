@@ -5,15 +5,17 @@
 // All suites run even if an earlier one fails; the exit code is non-zero if any failed.
 // Extra arguments are passed to Playwright, e.g. `npm run test:all -- --headed`.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pythonExecutable } from "./python.mjs";
+import { assertInactiveRun, generateAllureReport } from "./generate-allure-report.mjs";
 
 const RESULTS_DIR = "allure-results";
 const REPORT_DIR = "allure-report";
 const IS_WIN = process.platform === "win32";
 const STATE_DIR = ".daymark-control";
 mkdirSync(STATE_DIR, { recursive: true });
+assertInactiveRun(path.join(STATE_DIR, "performance.lock"), "Performance tests");
 const lockPath = path.join(STATE_DIR, "test.lock");
 if (existsSync(lockPath)) {
   const pid = Number(readFileSync(lockPath, "utf8"));
@@ -38,6 +40,8 @@ process.on("exit", () => {
   }
   rmSync(lockPath, { force: true });
 });
+assertInactiveRun(path.join(STATE_DIR, "performance.lock"), "Performance tests");
+assertInactiveRun(path.join(STATE_DIR, "allure.lock"), "Allure report generation");
 
 function saveStatus() {
   const target = path.join(STATE_DIR, "test-status.json");
@@ -72,28 +76,6 @@ function run(label, command, args, env = {}) {
   return result.status === 0;
 }
 
-// Allure 3's "awesome" and "dashboard" plugins always embed a Google Analytics tag
-// (ALLURE_NO_ANALYTICS only affects the classic plugin). Strip it so viewing a
-// report never contacts a third party.
-const ANALYTICS = /\s*<script async src="https:\/\/www\.googletagmanager\.com\/gtag\/js[^"]*"><\/script>\s*<script>[\s\S]*?gtag\('config'[\s\S]*?<\/script>/g;
-
-function htmlFiles(dir) {
-  return readdirSync(dir).flatMap((name) => {
-    const file = path.join(dir, name);
-    if (statSync(file).isDirectory()) return htmlFiles(file);
-    return name.endsWith(".html") ? [file] : [];
-  });
-}
-
-function stripAnalytics(dir) {
-  if (!existsSync(dir)) return;
-  for (const file of htmlFiles(dir)) {
-    const html = readFileSync(file, "utf8");
-    const stripped = html.replace(ANALYTICS, "");
-    if (stripped !== html) writeFileSync(file, stripped);
-  }
-}
-
 rmSync(RESULTS_DIR, { recursive: true, force: true });
 saveStatus();
 const python = pythonExecutable();
@@ -118,8 +100,12 @@ if (spawnSync(python, ["-c", "import pytest, allure_pytest"]).status !== 0) {
 outcomes["UI end-to-end tests"] = run("UI end-to-end tests", "npx", ["playwright", "test", ...process.argv.slice(2)]);
 
 console.log("\n=== Allure report ===");
-const generated = run("Generating Allure report", "npx", ["allure", "generate", RESULTS_DIR, "--clean"]);
-stripAnalytics(REPORT_DIR);
+status.suites["Generating Allure report"] = { state: "running" };
+saveStatus();
+let generated = false;
+try { await generateAllureReport(); generated = true; }
+catch (error) { console.error(error.message); }
+recordSuite("Generating Allure report", generated);
 
 console.log("\n=== Summary ===");
 for (const [suite, passed] of Object.entries(outcomes)) console.log(`${passed ? "PASS" : "FAIL"}  ${suite}`);

@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pythonExecutable } from "./python.mjs";
 import { dockerAvailability, sonarEnvironment, sonarRequest } from "./security-tools.mjs";
+import { performanceOptions } from "./performance-metrics.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2" };
@@ -35,6 +36,7 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     zap: { command: process.execPath, args: ["scripts/zap-scan.mjs"] },
   };
   for (const [name, definition] of Object.entries(securityDefinitions)) definitions[name] ||= definition;
+  definitions.performance ||= { command: process.execPath, args: ["scripts/performance-tests.mjs"] };
   const securityActions = Object.keys(securityDefinitions);
   let dockerCheck;
   let dockerCheckedAt = 0;
@@ -55,10 +57,10 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     }
   }
 
-  function launch(name, env = {}) {
+  function launch(name, env = {}, context) {
     if (closing) throw new Error("The control panel is shutting down.");
     const definition = definitions[name];
-    const record = { state: "starting", pid: null, exitCode: null, startedAt: new Date().toISOString() };
+    const record = { state: "starting", pid: null, exitCode: null, startedAt: new Date().toISOString(), ...(context ? { context } : {}) };
     services[name] = record;
     const child = spawn(definition.command, definition.args, {
       cwd: root, detached: process.platform !== "win32",
@@ -67,30 +69,30 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     });
     record.child = child;
     record.pid = child.pid;
-    const saveSecurityStatus = () => {
-      if (!securityActions.includes(name)) return;
-      const directory = path.join(root, "security-results", "control");
+    const saveRunStatus = () => {
+      if (!securityActions.includes(name) && name !== "performance") return;
+      const directory = name === "performance" ? path.join(root, ".daymark-control") : path.join(root, "security-results", "control");
       mkdirSync(directory, { recursive: true });
       writeFileSync(path.join(directory, `${name}.json`), JSON.stringify(
         Object.fromEntries(Object.entries(record).filter(([key]) => !["child", "finished", "stopping"].includes(key))), null, 2));
     };
-    saveSecurityStatus();
+    saveRunStatus();
     addLog(name, "Starting");
     child.stdout.on("data", (data) => addLog(name, data.toString()));
     child.stderr.on("data", (data) => addLog(name, data.toString()));
-    child.once("spawn", () => { record.state = "running"; saveSecurityStatus(); });
+    child.once("spawn", () => { record.state = "running"; saveRunStatus(); });
     child.once("error", (error) => {
       record.state = "failed";
       record.error = error.message;
       addLog(name, error.message);
-      saveSecurityStatus();
+      saveRunStatus();
     });
     record.finished = new Promise((resolve) => {
       child.once("close", (code, signal) => {
         record.exitCode = code;
         record.state = record.stopping ? "stopped" : code === 0 ? "finished" : "failed";
         record.finishedAt = new Date().toISOString();
-        saveSecurityStatus();
+        saveRunStatus();
         addLog(name, `Exited: ${code ?? signal ?? "spawn error"}`);
         resolve();
       });
@@ -129,7 +131,7 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     }
   }
 
-  async function action(name) {
+  async function action(name, options = {}) {
     if (closing) throw new Error("The control panel is shutting down.");
     if (operation) throw new Error(`${operation} is still running.`);
     operation = name;
@@ -142,6 +144,14 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
         const run = launch(name, env);
         await run.finished;
         if (run.exitCode !== 0) throw new Error(`${name} failed. Check the security logs.`);
+      } else if (name === "performance") {
+        const validated = performanceOptions(options.profile, options.repeats);
+        const run = launch("performance", {
+          PERFORMANCE_PROFILE: options.profile ?? "all", PERFORMANCE_REPEATS: String(validated.repeats),
+        }, { profile: options.profile ?? "all", profiles: validated.profiles, repeats: validated.repeats });
+        addLog("performance", `Selected context: ${validated.profiles.join(" + ")}; ${validated.repeats} samples per profile.`);
+        await run.finished;
+        if (run.exitCode !== 0) throw new Error("Performance tests failed. See the performance report and logs.");
       } else if (name === "start") await startServices();
       else if (name === "stop") await Promise.all(["api", "web", "worker"].map(stop));
       else if (name === "rebuild") {
@@ -166,13 +176,13 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
 
   async function snapshot() {
     const state = {};
-    for (const name of ["api", "web", "worker", "build", "tests", ...securityActions]) {
+    for (const name of ["api", "web", "worker", "build", "tests", "performance", ...securityActions]) {
       const record = services[name];
       state[name] = record
         ? Object.fromEntries(Object.entries(record).filter(([key]) => !["child", "finished", "stopping"].includes(key)))
         : { state: "stopped" };
-      const saved = path.join(root, "security-results", "control", `${name}.json`);
-      if (!record && securityActions.includes(name) && existsSync(saved)) {
+      const saved = name === "performance" ? path.join(root, ".daymark-control", "performance.json") : path.join(root, "security-results", "control", `${name}.json`);
+      if (!record && (securityActions.includes(name) || name === "performance") && existsSync(saved)) {
         try {
           state[name] = JSON.parse(readFileSync(saved, "utf8"));
           if (["running", "starting"].includes(state[name].state)) {
@@ -225,7 +235,7 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     const readResult = (file) => {
       if (!existsSync(file)) return null;
       try { return JSON.parse(readFileSync(file, "utf8")); }
-      catch (error) { addLog("panel", `Unable to read security result: ${error.message}`); return { state: "invalid", error: error.message }; }
+      catch (error) { addLog("panel", `Unable to read result: ${error.message}`); return { state: "invalid", error: error.message }; }
     };
     const zapRoot = path.join(root, "security-results", "zap");
     const zapRuns = existsSync(zapRoot) ? readdirSync(zapRoot).filter((id) => /^[a-f0-9]{32}$/.test(id)
@@ -234,9 +244,26 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     const zapResult = zapRuns.length ? readResult(path.join(zapRoot, zapRuns[0], "summary.json")) : null;
     const sonarResult = readResult(path.join(root, "security-results", "sonar", "summary.json"));
     if (sonarResult?.state === "running" && state["sonar-scan"].state === "interrupted") sonarResult.state = "interrupted";
+    const performanceRoot = path.join(root, "performance-results");
+    const runs = existsSync(performanceRoot) ? readdirSync(performanceRoot).filter((id) => /^[a-f0-9]{32}$/.test(id)
+      && existsSync(path.join(performanceRoot, id, "summary.json")))
+      .sort((a, b) => statSync(path.join(performanceRoot, b, "summary.json")).mtimeMs - statSync(path.join(performanceRoot, a, "summary.json")).mtimeMs) : [];
+    const performanceResult = runs.length ? readResult(path.join(performanceRoot, runs[0], "summary.json")) : null;
+    if (performanceResult) {
+      delete performanceResult.samples;
+      if (performanceResult.state === "running") {
+        let active = false;
+        if (Number.isInteger(performanceResult.pid) && performanceResult.pid > 0) {
+          try { process.kill(performanceResult.pid, 0); active = true; }
+          catch (error) { if (error.code !== "ESRCH") throw error; }
+        }
+        if (!active) performanceResult.state = "interrupted";
+      }
+    }
     return {
       operation, lastError, services: state, testStatus, logs,
       reportAvailable: existsSync(path.join(root, "allure-report", "index.html")),
+      performance: { result: performanceResult, report: runs.length ? `/performance-reports/${runs[0]}/report.html` : null },
       security: {
         docker, sonar: { ...sonar, result: sonarResult },
         zap: { result: zapResult, report: zapResult ? `/security-reports/zap/${zapRuns[0]}/report.html` : null },
@@ -256,7 +283,8 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     const address = server.address();
     const host = `127.0.0.1:${address.port}`;
     if (req.headers.host !== host && req.headers.host !== `localhost:${address.port}`) return send(403, { error: "Local access only." });
-    const pathname = new URL(req.url, `http://${host}`).pathname;
+    const requestUrl = new URL(req.url, `http://${host}`);
+    const pathname = requestUrl.pathname;
     try {
       if (req.method === "GET" && pathname === "/") {
         return send(200, readFileSync(path.join(ROOT, "scripts/control-panel.html"), "utf8").replace("__CONTROL_TOKEN__", token), "text/html");
@@ -265,15 +293,29 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
       if (req.method === "POST" && pathname.startsWith("/api/actions/")) {
         if (req.headers["x-control-token"] !== token || (req.headers.origin && ![`http://${host}`, `http://localhost:${address.port}`].includes(req.headers.origin))) return send(403, { error: "Invalid control token or origin." });
         const name = pathname.split("/").pop();
-        if (!["start", "stop", "rebuild", "tests", ...securityActions].includes(name)) return send(404, { error: "Unknown action." });
+        if (!["start", "stop", "rebuild", "tests", "performance", ...securityActions].includes(name)) return send(404, { error: "Unknown action." });
         if (operation) return send(409, { error: `${operation} is still running.` });
         if (securityActions.includes(name)) {
           const docker = await securityAvailability(true);
           if (!docker.available) return send(503, { error: docker.reason });
           if (operation) return send(409, { error: `${operation} is still running.` });
         }
-        action(name).catch(() => { /* action records failures in the status and log. */ });
+        const options = { profile: requestUrl.searchParams.get("profile") ?? undefined, repeats: requestUrl.searchParams.get("repeats") ?? undefined };
+        if (name === "performance") {
+          try { performanceOptions(options.profile, options.repeats); }
+          catch (error) { return send(400, { error: error.message }); }
+        }
+        action(name, options).catch(() => { /* action records failures in the status and log. */ });
         return send(202, { accepted: name });
+      }
+      if (req.method === "GET" && pathname.startsWith("/performance-reports/")) {
+        const match = /^\/performance-reports\/([a-f0-9]{32})\/(report\.html|summary\.json|(?:baseline|constrained|slow)-\d+-(?:coldLoginScreen|loginToOverview|createTask|taskSearch|boardReady|moveTask|reportsReady)\.png)$/.exec(pathname);
+        if (!match) return send(403, { error: "Invalid performance report path." });
+        const reportRoot = path.join(root, "performance-results");
+        const file = path.join(reportRoot, match[1], match[2]);
+        if (!existsSync(file)) return send(404, { error: "No performance report yet." });
+        if (!realpathSync(file).startsWith(realpathSync(reportRoot) + path.sep)) return send(403, { error: "Invalid performance report path." });
+        return send(200, readFileSync(file), MIME[path.extname(file)], true);
       }
       if (req.method === "GET" && pathname.startsWith("/security-reports/")) {
         const match = /^\/security-reports\/zap\/([a-f0-9]{32})\/(report\.html|alerts\.json)$/.exec(pathname);
