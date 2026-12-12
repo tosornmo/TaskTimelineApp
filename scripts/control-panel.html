@@ -39,6 +39,23 @@
   <div id="error" role="alert"></div>
   <div id="services" class="cards"></div>
   <section>
+    <h2>Security scans</h2>
+    <p id="docker-status">Checking Docker availability...</p>
+    <div class="actions">
+      <button data-action="sonar-start" data-docker disabled>Start SonarQube</button>
+      <button data-action="sonar-stop" data-docker disabled>Stop SonarQube</button>
+      <button data-action="sonar-scan" data-docker disabled>Run static analysis</button>
+      <button data-action="zap" data-docker disabled>Run passive ZAP</button>
+    </div>
+    <p id="sonar-status">SonarQube: not checked</p>
+    <p id="zap-status">ZAP: no scan recorded</p>
+    <nav>
+      <a id="sonar-report" href="http://127.0.0.1:9000/dashboard?id=task-timeline-app" target="_blank" rel="noopener">SonarQube dashboard</a>
+      <a id="zap-report" hidden target="_blank" rel="noopener">Latest ZAP report</a>
+    </nav>
+    <small>Security scans are opt-in, never part of Run all tests. On Windows, Docker actions remain unavailable until Docker's Linux engine is running. ZAP alerts and the SonarQube quality gate are reported separately from scan execution.</small>
+  </section>
+  <section>
     <h2>Latest test run</h2>
     <p id="run">No test run recorded by this version yet.</p>
     <table><thead><tr><th>Suite</th><th>Status</th><th>Results</th></tr></thead><tbody id="suites"></tbody></table>
@@ -46,23 +63,41 @@
   </section>
   <section>
     <label for="source">Logs</label>
-    <select id="source"><option value="">All processes</option><option>api</option><option>web</option><option>worker</option><option>build</option><option>tests</option><option>panel</option></select>
+    <select id="source"><option value="">All processes</option><option>api</option><option>web</option><option>worker</option><option>build</option><option>tests</option><option>sonar-start</option><option>sonar-stop</option><option>sonar-scan</option><option>zap</option><option>panel</option></select>
     <pre id="logs" aria-label="Process logs"></pre>
     <small>Shows the latest 300 output chunks for this panel session. Ctrl+C in the terminal closes the panel and its managed processes.</small>
   </section>
   <script>
     const token = "__CONTROL_TOKEN__";
-    const labels = { api: "Backend API", web: "Frontend", worker: "Notification worker", build: "Build", tests: "Test runner" };
+    const labels = { api: "Backend API", web: "Frontend", worker: "Notification worker", build: "Build", tests: "Test runner", "sonar-start": "SonarQube start", "sonar-stop": "SonarQube stop", "sonar-scan": "Static analysis", zap: "Passive ZAP" };
     let latest;
     const el = (tag, text) => { const node = document.createElement(tag); node.textContent = text; return node; };
     function render(data) {
       latest = data;
       document.querySelector("#error").textContent = data.lastError || "";
       document.querySelector("#notice").textContent = data.operation ? `${data.operation} in progress...` : "Ready";
-      document.querySelectorAll("[data-action]").forEach(button => { button.disabled = Boolean(data.operation); });
+      const security = data.security;
+      document.querySelectorAll("[data-action]").forEach(button => {
+        button.disabled = Boolean(data.operation) || (button.hasAttribute("data-docker") && !security?.docker.available)
+          || (button.dataset.action === "sonar-scan" && !security?.sonar.ready);
+        button.title = button.hasAttribute("data-docker") && !security?.docker.available ? security?.docker.reason || "Checking Docker" : "";
+      });
+      document.querySelector("#docker-status").textContent = security?.docker.available
+        ? `Docker ready (${security.docker.platform}) - security actions available`
+        : security?.docker.reason || "Checking Docker";
+      const sonar = security?.sonar;
+      document.querySelector("#sonar-report").hidden = !sonar?.ready;
+      document.querySelector("#sonar-status").textContent = `SonarQube: ${sonar?.status || "unavailable"}${sonar?.error ? ` (${sonar.error})` : ""}${sonar?.result ? ` - last scan ${sonar.result.state}${sonar.result.qualityGate ? `, quality gate ${sonar.result.qualityGate}` : ""}${sonar.result.error ? `: ${sonar.result.error}` : ""}` : ""}`;
+      const zap = security?.zap;
+      document.querySelector("#zap-status").textContent = zap?.result
+        ? `ZAP: ${zap.result.state} - ${zap.result.alerts} alerts (${Object.entries(zap.result.risks || {}).map(([risk, count]) => `${count} ${risk}`).join(", ")})`
+        : "ZAP: no completed scan recorded";
+      const zapLink = document.querySelector("#zap-report");
+      zapLink.hidden = !zap?.report;
+      if (zap?.report) zapLink.href = zap.report;
       const cards = document.querySelector("#services"); cards.replaceChildren();
       for (const [name, service] of Object.entries(data.services)) {
-        const card = el("article", ""); card.append(el("h2", labels[name]));
+        const card = el("article", ""); card.append(el("h2", labels[name] || name));
         card.append(el("div", `${service.state}${service.ready === true ? " / ready" : service.ready === false && service.state === "running" ? " / not responding yet" : ""}`));
         if (service.pid) card.append(el("small", `PID ${service.pid}`));
         if (service.error) card.append(el("small", service.error));

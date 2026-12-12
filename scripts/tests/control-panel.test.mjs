@@ -1,18 +1,20 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { createControlPanel } from "../control-panel.mjs";
 
-async function fixture(t, overrides = {}) {
+async function fixture(t, overrides = {}, options = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "daymark-control-"));
   const idle = { command: process.execPath, args: ["-e", "setInterval(() => {}, 1000)"] };
   const success = { command: process.execPath, args: ["-e", "console.log('Operation complete')"] };
   const panel = createControlPanel({
     root, port: 0,
     commands: { api: idle, web: idle, worker: idle, build: success, tests: success, ...overrides },
+    securityProbe: async () => ({ available: false, platform: "win32", reason: "Docker is not running." }),
+    ...options,
   });
   const port = await panel.listen();
   t.after(async () => { await panel.close(); rmSync(root, { recursive: true, force: true }); });
@@ -106,4 +108,84 @@ test("a saved running result without a live runner is shown as interrupted", asy
   mkdirSync(path.join(root, ".daymark-control"));
   writeFileSync(path.join(root, ".daymark-control", "test-status.json"), JSON.stringify({ state: "running", suites: {} }));
   assert.equal((await panel.snapshot()).testStatus.state, "interrupted", "An abandoned run must not appear to be active");
+});
+
+test("Windows security actions are unavailable without Docker and never affect ordinary tests", async (t) => {
+  const { panel, url, root } = await fixture(t);
+  const html = await (await fetch(url)).text();
+  const token = html.match(/const token = "([a-f0-9]+)"/)[1];
+  const before = await panel.snapshot();
+  assert.equal(before.security.docker.available, false);
+  for (const name of ["sonar-start", "sonar-stop", "sonar-scan", "zap"]) {
+    const response = await fetch(`${url}/api/actions/${name}`, { method: "POST", headers: { "X-Control-Token": token } });
+    assert.equal(response.status, 503, `${name} should be rejected without Docker`);
+    assert.equal((await response.json()).error, "Docker is not running.");
+  }
+  await assert.rejects(panel.action("zap"), /Docker is not running/);
+  assert.equal((await panel.snapshot()).services.zap.pid, undefined);
+  assert.equal((await panel.snapshot()).services["sonar-start"].pid, undefined);
+  await panel.action("tests");
+  assert.equal((await panel.snapshot()).services.tests.state, "finished");
+  assert.equal(existsSync(path.join(root, ".daymark-control", "sonar-db-password")), false);
+});
+
+test("Docker becoming ready enables Windows scans and retains failed scan status", async (t) => {
+  let available = false;
+  const { panel } = await fixture(t, {
+    zap: { command: process.execPath, args: ["-e", "console.error('Authentication verification failed');process.exit(2)"] },
+  }, {
+    securityProbe: async () => ({ available, platform: "win32", reason: available ? null : "Docker is not running." }),
+    sonarProbe: async () => ({ status: "UP" }),
+  });
+  assert.equal((await panel.snapshot()).security.docker.available, false);
+  available = true;
+  await assert.rejects(panel.action("zap"), /zap failed/);
+  const after = await panel.snapshot();
+  assert.equal(after.security.docker.available, true);
+  assert.equal(after.security.sonar.ready, true);
+  assert.equal(after.services.zap.exitCode, 2);
+  assert.equal(after.services.zap.state, "failed");
+  assert.equal(after.operation, null);
+  assert.ok(after.logs.some((log) => log.text.includes("Authentication verification failed")));
+});
+
+test("Mac dashboard starts and stops SonarQube explicitly and reads persisted reports", async (t) => {
+  const success = { command: process.execPath, args: ["-e", "console.log('Security operation complete')"] };
+  const { panel, root, url } = await fixture(t, {
+    "sonar-start": success, "sonar-stop": success, "sonar-scan": success, zap: success,
+  }, {
+    securityProbe: async () => ({ available: true, platform: "darwin", reason: null }),
+    sonarProbe: async () => ({ status: "UP" }),
+  });
+  const before = await panel.snapshot();
+  assert.equal(before.services["sonar-start"].state, "stopped", "Security services must not auto-start");
+  await panel.action("sonar-start");
+  assert.ok(readFileSync(path.join(root, ".daymark-control", "sonar-db-password"), "utf8").length >= 32);
+  await panel.action("sonar-stop");
+  assert.equal((await panel.snapshot()).services["sonar-stop"].state, "finished");
+
+  const id = "a".repeat(32);
+  const reportDir = path.join(root, "security-results", "zap", id);
+  mkdirSync(reportDir, { recursive: true });
+  writeFileSync(path.join(reportDir, "summary.json"), JSON.stringify({ state: "passed", alerts: 3, risks: { Low: 3 } }));
+  writeFileSync(path.join(reportDir, "report.html"), "<h1>Passive report</h1>");
+  const state = await panel.snapshot();
+  assert.equal(state.security.zap.result.alerts, 3);
+  const report = await fetch(`${url}${state.security.zap.report}`);
+  assert.equal(await report.text(), "<h1>Passive report</h1>");
+  assert.match(report.headers.get("content-security-policy"), /^sandbox;/);
+  assert.equal((await fetch(`${url}/security-reports/zap/${id}/../../.daymark-control/sonar-db-password`)).status, 403);
+  assert.equal((await fetch(`${url}/security-reports/zap/${id}/summary.json`)).status, 403);
+});
+
+test("security run failure and unfinished runs survive dashboard restarts", async (t) => {
+  const { panel, root } = await fixture(t);
+  const directory = path.join(root, "security-results", "control");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(path.join(directory, "zap.json"), JSON.stringify({ state: "failed", exitCode: 2 }));
+  writeFileSync(path.join(directory, "sonar-scan.json"), JSON.stringify({ state: "running", pid: 0 }));
+  const state = await panel.snapshot();
+  assert.equal(state.services.zap.state, "failed");
+  assert.equal(state.services.zap.exitCode, 2);
+  assert.equal(state.services["sonar-scan"].state, "interrupted");
 });

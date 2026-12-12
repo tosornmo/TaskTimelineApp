@@ -162,8 +162,15 @@ Open **http://127.0.0.1:5400**. This starts the API, frontend and notification w
 | Stop services | Stops only processes started by the panel, including their child processes. Keeps the panel and saved reports available. |
 | Rebuild & restart | Runs the frontend production build, then restarts the development services. If the build fails, existing services are left running. Does not install dependencies, reset data or seed the database. |
 | Run all tests | Runs frontend/control-panel unit tests, backend API tests and Playwright, then regenerates Allure. Shows per-suite progress, pass/fail counts and logs. |
+| Start / Stop SonarQube | Starts or stops the local Docker Compose stack without deleting its database or history. |
+| Run static analysis | Runs SonarQube analysis and shows execution status and the quality gate separately. |
+| Run passive ZAP | Runs the isolated authenticated browser journey through ZAP, then links its HTML report and displays alert counts. |
 
 Use the panel links to open Daymark, API documentation, the Allure report or the Allure dashboard. Reports reflect the last generated run; refresh their tab when tests finish. Test results are saved in `.daymark-control/test-status.json`, so the latest status survives a panel restart. Logs show the latest 300 output chunks for the current panel session. API code changes require a restart; the frontend retains Vite hot reload.
+
+Security controls are opt-in and disabled until a running Docker **Linux engine** is detected; Docker Desktop is never installed or started automatically by the panel. On Windows they are unavailable by default, becoming enabled only after Docker Desktop is running. On macOS the same daemon check protects against unavailable Docker. Availability refreshes while the panel is open. Ordinary services and **Run all tests** do not require Docker or run security scans.
+
+Start SonarQube, wait for **UP**, then run static analysis. The panel stores a generated local database password if none is configured. On a fresh default SonarQube instance, the first scan changes the initial administrator password, creates the project and stores the password locally; otherwise provide `SONAR_TOKEN` in the panel's environment or use the existing saved credentials. Temporary analysis tokens are revoked after use. Security execution status and summaries are saved under `security-results/`, including failures; logs remain session-local. SonarQube remains running when the panel exits: use **Stop SonarQube** to stop its stack without deleting history.
 
 Stop any existing `npm run dev` or separately started API/frontend before switching to the panel. Occupied service ports are reported; the panel does not adopt or kill unrelated services. Actions run one at a time; the test runner also prevents overlapping combined test runs. Tests use the isolated database on ports 8100/5190 and do not reset your development data.
 
@@ -341,6 +348,55 @@ E2E_API_PORT=8200 E2E_WEB_PORT=5290 npm run test:all           # macOS / Linux
 ```powershell
 $env:E2E_API_PORT = "8200"; $env:E2E_WEB_PORT = "5290"; npm run test:all   # Windows PowerShell
 ```
+
+### Local static and passive security scans
+
+These are separate from `npm run test:all` and Allure. Install and start Docker Desktop (or Docker Engine with Compose); the first run downloads several large images. SonarQube requires at least 4 GB of available Docker memory. On Apple Silicon the scanner image may run under AMD64 emulation.
+
+#### SonarQube Community Build
+
+1. Choose a local PostgreSQL password, store it securely, and set it in the current terminal without putting it in the repository or shell history (macOS/Linux):
+
+   ```bash
+   printf "SonarQube database password: "; read -rs SONAR_DB_PASSWORD; echo
+   export SONAR_DB_PASSWORD
+   npm run sonar:up
+   ```
+
+2. Open http://127.0.0.1:9000 when the server is ready. Sign in with the initial `admin` / `admin` account and change its password. Create a local project with key `task-timeline-app` and generate a project analysis token.
+3. Enter the token without putting it in shell history and run the scanner:
+
+   ```bash
+   printf "SonarQube token: "; read -rs SONAR_TOKEN; echo
+   export SONAR_TOKEN
+   npm run sonar:scan
+   ```
+
+Review findings and quality gates in the SonarQube dashboard. The scan covers application code and tests, but does not yet import coverage. Community Build analyzes the main branch, not individual pull requests. The server and scanner communicate locally; SonarQube telemetry and its update center are disabled. The database is on Docker's internal network, and the dashboard is published only on localhost.
+
+If your local instance was initialized with generated credentials, they are in the gitignored `.daymark-control/sonar-db-password` and `.daymark-control/sonar-admin-password` files. In macOS/Linux, load the saved database password with `export SONAR_DB_PASSWORD="$(< .daymark-control/sonar-db-password)"`; the admin password file applies until you change that password.
+
+On Windows PowerShell, set the two variables using the equivalent secure prompts instead:
+
+```powershell
+$env:SONAR_DB_PASSWORD = [System.Net.NetworkCredential]::new("", (Read-Host "SonarQube database password" -AsSecureString)).Password
+npm run sonar:up
+# Create the project and token as described above.
+$env:SONAR_TOKEN = [System.Net.NetworkCredential]::new("", (Read-Host "SonarQube token" -AsSecureString)).Password
+npm run sonar:scan
+```
+
+`npm run sonar:stop` stops the server without deleting its Docker volumes or analysis history. Keep and re-enter the **same** `SONAR_DB_PASSWORD` whenever starting or stopping the stack in a new terminal; changing the environment variable does not change the stored PostgreSQL password. Unset the token when finished with `unset SONAR_TOKEN` (PowerShell: `Remove-Item Env:SONAR_TOKEN`). Images use rolling tags, so back up the volumes before updating them. To troubleshoot startup, run `docker compose -f compose.sonar.yml logs sonarqube db`.
+
+#### OWASP ZAP passive scan
+
+```bash
+npm run security:zap
+```
+
+The command starts a temporary ZAP container in safe mode with its calls home disabled and visits Overview, Tasks, Board and Reports with a demo account through its proxy. It uses a uniquely named, freshly seeded SQLite database, not the development or E2E database. It verifies that ZAP observed successful login and authenticated task traffic, waits for passive scanning, writes HTML and JSON reports under `security-results/zap/<run-id>/`, and stops the container and removes the temporary database. It does not spider or run active attacks. Alerts are report-only; infrastructure, authentication and scan failures cause a non-zero exit.
+
+Ports 8098, 8101 and 5191 must be free. Vite binds to all network interfaces on port 5191 so the container can reach it; run this only on a trusted local network. The ZAP API/proxy port is bound to localhost and protected by a temporary API key. Reports and Playwright failure output can contain demo data or request evidence: they are gitignored and should be reviewed before sharing. A successful passive scan is not a comprehensive security audit.
 
 ---
 

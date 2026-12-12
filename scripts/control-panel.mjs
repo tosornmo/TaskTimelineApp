@@ -1,15 +1,16 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pythonExecutable } from "./python.mjs";
+import { dockerAvailability, sonarEnvironment, sonarRequest } from "./security-tools.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MIME = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".woff2": "font/woff2" };
 
-export function createControlPanel({ root = ROOT, commands, port = 5400 } = {}) {
+export function createControlPanel({ root = ROOT, commands, port = 5400, securityProbe = dockerAvailability, sonarProbe = () => sonarRequest("/api/system/status") } = {}) {
   const token = randomBytes(32).toString("hex");
   const logs = [];
   const services = {};
@@ -27,6 +28,23 @@ export function createControlPanel({ root = ROOT, commands, port = 5400 } = {}) 
     build: { command: process.execPath, args: ["node_modules/vite/bin/vite.js", "build"] },
     tests: { command: process.execPath, args: ["scripts/run-all-tests.mjs"] },
   };
+  const securityDefinitions = {
+    "sonar-start": { command: "docker", args: ["compose", "-f", "compose.sonar.yml", "up", "-d", "sonarqube"] },
+    "sonar-stop": { command: "docker", args: ["compose", "-f", "compose.sonar.yml", "stop"] },
+    "sonar-scan": { command: process.execPath, args: ["scripts/sonar-scan.mjs"] },
+    zap: { command: process.execPath, args: ["scripts/zap-scan.mjs"] },
+  };
+  for (const [name, definition] of Object.entries(securityDefinitions)) definitions[name] ||= definition;
+  const securityActions = Object.keys(securityDefinitions);
+  let dockerCheck;
+  let dockerCheckedAt = 0;
+  async function securityAvailability(force = false) {
+    if (force || !dockerCheck || Date.now() - dockerCheckedAt > 5000) {
+      dockerCheckedAt = Date.now();
+      dockerCheck = securityProbe();
+    }
+    return dockerCheck;
+  }
 
   async function reachable(url) {
     try {
@@ -37,32 +55,42 @@ export function createControlPanel({ root = ROOT, commands, port = 5400 } = {}) 
     }
   }
 
-  function launch(name) {
+  function launch(name, env = {}) {
     if (closing) throw new Error("The control panel is shutting down.");
     const definition = definitions[name];
     const record = { state: "starting", pid: null, exitCode: null, startedAt: new Date().toISOString() };
     services[name] = record;
     const child = spawn(definition.command, definition.args, {
       cwd: root, detached: process.platform !== "win32",
-      env: { ...process.env, NO_COLOR: "1", PYTHONUNBUFFERED: "1" },
+      env: { ...process.env, ...env, NO_COLOR: "1", PYTHONUNBUFFERED: "1" },
       stdio: ["ignore", "pipe", "pipe"],
     });
     record.child = child;
     record.pid = child.pid;
+    const saveSecurityStatus = () => {
+      if (!securityActions.includes(name)) return;
+      const directory = path.join(root, "security-results", "control");
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, `${name}.json`), JSON.stringify(
+        Object.fromEntries(Object.entries(record).filter(([key]) => !["child", "finished", "stopping"].includes(key))), null, 2));
+    };
+    saveSecurityStatus();
     addLog(name, "Starting");
     child.stdout.on("data", (data) => addLog(name, data.toString()));
     child.stderr.on("data", (data) => addLog(name, data.toString()));
-    child.once("spawn", () => { record.state = "running"; });
+    child.once("spawn", () => { record.state = "running"; saveSecurityStatus(); });
     child.once("error", (error) => {
       record.state = "failed";
       record.error = error.message;
       addLog(name, error.message);
+      saveSecurityStatus();
     });
     record.finished = new Promise((resolve) => {
       child.once("close", (code, signal) => {
         record.exitCode = code;
         record.state = record.stopping ? "stopped" : code === 0 ? "finished" : "failed";
         record.finishedAt = new Date().toISOString();
+        saveSecurityStatus();
         addLog(name, `Exited: ${code ?? signal ?? "spawn error"}`);
         resolve();
       });
@@ -107,7 +135,14 @@ export function createControlPanel({ root = ROOT, commands, port = 5400 } = {}) 
     operation = name;
     lastError = null;
     try {
-      if (name === "start") await startServices();
+      if (securityActions.includes(name)) {
+        const docker = await securityAvailability(true);
+        if (!docker.available) throw new Error(docker.reason);
+        const env = name.startsWith("sonar-") ? sonarEnvironment(root, { create: name === "sonar-start" }) : {};
+        const run = launch(name, env);
+        await run.finished;
+        if (run.exitCode !== 0) throw new Error(`${name} failed. Check the security logs.`);
+      } else if (name === "start") await startServices();
       else if (name === "stop") await Promise.all(["api", "web", "worker"].map(stop));
       else if (name === "rebuild") {
         const build = launch("build");
@@ -131,11 +166,28 @@ export function createControlPanel({ root = ROOT, commands, port = 5400 } = {}) 
 
   async function snapshot() {
     const state = {};
-    for (const name of ["api", "web", "worker", "build", "tests"]) {
+    for (const name of ["api", "web", "worker", "build", "tests", ...securityActions]) {
       const record = services[name];
       state[name] = record
         ? Object.fromEntries(Object.entries(record).filter(([key]) => !["child", "finished", "stopping"].includes(key)))
         : { state: "stopped" };
+      const saved = path.join(root, "security-results", "control", `${name}.json`);
+      if (!record && securityActions.includes(name) && existsSync(saved)) {
+        try {
+          state[name] = JSON.parse(readFileSync(saved, "utf8"));
+          if (["running", "starting"].includes(state[name].state)) {
+            let active = false;
+            if (Number.isInteger(state[name].pid) && state[name].pid > 0) {
+              try { process.kill(state[name].pid, 0); active = true; }
+              catch (error) { if (error.code !== "ESRCH") throw error; }
+            }
+            if (!active) state[name].state = "interrupted";
+          }
+        } catch (error) {
+          addLog("panel", `Unable to read ${name} status: ${error.message}`);
+          state[name] = { state: "invalid", error: error.message };
+        }
+      }
     }
     await Promise.all(["api", "web"].map(async (name) => {
       const ready = definitions[name].url ? await reachable(definitions[name].url) : false;
@@ -160,14 +212,44 @@ export function createControlPanel({ root = ROOT, commands, port = 5400 } = {}) 
       }
       if (!active) testStatus = { ...testStatus, state: "interrupted" };
     }
-    return { operation, lastError, services: state, testStatus, logs, reportAvailable: existsSync(path.join(root, "allure-report", "index.html")) };
+    const docker = await securityAvailability();
+    let sonar = { ready: false, status: "unavailable" };
+    if (docker.available) {
+      try {
+        const status = await sonarProbe();
+        sonar = { ready: status.status === "UP", status: status.status };
+      } catch (error) {
+        sonar = { ready: false, status: "stopped", error: error.message };
+      }
+    }
+    const readResult = (file) => {
+      if (!existsSync(file)) return null;
+      try { return JSON.parse(readFileSync(file, "utf8")); }
+      catch (error) { addLog("panel", `Unable to read security result: ${error.message}`); return { state: "invalid", error: error.message }; }
+    };
+    const zapRoot = path.join(root, "security-results", "zap");
+    const zapRuns = existsSync(zapRoot) ? readdirSync(zapRoot).filter((id) => /^[a-f0-9]{32}$/.test(id)
+      && existsSync(path.join(zapRoot, id, "summary.json")))
+      .sort((a, b) => statSync(path.join(zapRoot, b, "summary.json")).mtimeMs - statSync(path.join(zapRoot, a, "summary.json")).mtimeMs) : [];
+    const zapResult = zapRuns.length ? readResult(path.join(zapRoot, zapRuns[0], "summary.json")) : null;
+    const sonarResult = readResult(path.join(root, "security-results", "sonar", "summary.json"));
+    if (sonarResult?.state === "running" && state["sonar-scan"].state === "interrupted") sonarResult.state = "interrupted";
+    return {
+      operation, lastError, services: state, testStatus, logs,
+      reportAvailable: existsSync(path.join(root, "allure-report", "index.html")),
+      security: {
+        docker, sonar: { ...sonar, result: sonarResult },
+        zap: { result: zapResult, report: zapResult ? `/security-reports/zap/${zapRuns[0]}/report.html` : null },
+      },
+    };
   }
 
   const server = createServer(async (req, res) => {
-    const send = (code, body, type = "application/json") => {
+    const send = (code, body, type = "application/json", sandbox = false) => {
       res.writeHead(code, {
         "Content-Type": type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "connect-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; object-src 'none'",
+        "Content-Security-Policy": sandbox ? "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+          : "connect-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; object-src 'none'",
       });
       res.end(type === "application/json" && !Buffer.isBuffer(body) ? JSON.stringify(body) : body);
     };
@@ -183,10 +265,24 @@ export function createControlPanel({ root = ROOT, commands, port = 5400 } = {}) 
       if (req.method === "POST" && pathname.startsWith("/api/actions/")) {
         if (req.headers["x-control-token"] !== token || (req.headers.origin && ![`http://${host}`, `http://localhost:${address.port}`].includes(req.headers.origin))) return send(403, { error: "Invalid control token or origin." });
         const name = pathname.split("/").pop();
-        if (!["start", "stop", "rebuild", "tests"].includes(name)) return send(404, { error: "Unknown action." });
+        if (!["start", "stop", "rebuild", "tests", ...securityActions].includes(name)) return send(404, { error: "Unknown action." });
         if (operation) return send(409, { error: `${operation} is still running.` });
+        if (securityActions.includes(name)) {
+          const docker = await securityAvailability(true);
+          if (!docker.available) return send(503, { error: docker.reason });
+          if (operation) return send(409, { error: `${operation} is still running.` });
+        }
         action(name).catch(() => { /* action records failures in the status and log. */ });
         return send(202, { accepted: name });
+      }
+      if (req.method === "GET" && pathname.startsWith("/security-reports/")) {
+        const match = /^\/security-reports\/zap\/([a-f0-9]{32})\/(report\.html|alerts\.json)$/.exec(pathname);
+        if (!match) return send(403, { error: "Invalid security report path." });
+        const reportRoot = path.join(root, "security-results", "zap");
+        const file = path.join(reportRoot, match[1], match[2]);
+        if (!existsSync(file)) return send(404, { error: "No security report yet." });
+        if (!realpathSync(file).startsWith(realpathSync(reportRoot) + path.sep)) return send(403, { error: "Invalid security report path." });
+        return send(200, readFileSync(file), MIME[path.extname(file)], true);
       }
       if (req.method === "GET" && (pathname.startsWith("/reports/") || pathname.startsWith("/awesome/") || pathname.startsWith("/dashboard/") || pathname === "/index.html")) {
         const reportRoot = path.join(root, "allure-report");

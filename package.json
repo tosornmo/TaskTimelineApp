@@ -12,7 +12,11 @@
     "test:e2e": "playwright test",
     "allure:open": "allure open allure-report",
     "test:api": "node scripts/python.mjs -m pytest",
-    "test:all": "node scripts/run-all-tests.mjs"
+    "test:all": "node scripts/run-all-tests.mjs",
+    "sonar:up": "docker compose -f compose.sonar.yml up -d sonarqube",
+    "sonar:scan": "node scripts/sonar-scan.mjs",
+    "sonar:stop": "docker compose -f compose.sonar.yml stop",
+    "security:zap": "node scripts/zap-scan.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.3",

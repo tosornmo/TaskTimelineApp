@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import http from "node:http";
+import { test } from "node:test";
+import { verifyProxiedRequests, waitForPassiveScan, zapApi } from "../zap-scan.mjs";
+
+const responseHeader = "HTTP/1.1 200 OK\r\n";
+const login = {
+  requestHeader: "POST http://host.docker.internal:5191/api/auth/login HTTP/1.1\r\n",
+  responseHeader,
+};
+const summary = {
+  requestHeader: "GET http://host.docker.internal:5191/api/tasks/summary?team_id=1 HTTP/1.1\r\nAuthorization: Bearer demo\r\n",
+  responseHeader,
+};
+
+test("addresses the ZAP API using its recognized host and API key", async (t) => {
+  const server = http.createServer((request, response) => {
+    assert.equal(request.headers.host, "zap");
+    assert.equal(request.headers["x-zap-api-key"], "test-key");
+    response.writeHead(200, { "content-type": "application/json" }).end('{"version":"test"}');
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const request = zapApi("test-key", `http://127.0.0.1:${server.address().port}`);
+  assert.deepEqual(await (await request("/JSON/core/view/version/")).json(), { version: "test" });
+});
+
+test("requires ZAP to observe successful login and authenticated task traffic", () => {
+  assert.doesNotThrow(() => verifyProxiedRequests([login, summary]));
+  assert.throws(() => verifyProxiedRequests([login, { ...summary, responseHeader: "HTTP/1.1 401 Unauthorized\r\n" }]), /authenticated task summary/);
+  assert.throws(() => verifyProxiedRequests([login, { ...summary, requestHeader: summary.requestHeader.replace("Authorization:", "Other:") }]), /authenticated task summary/);
+  assert.throws(() => verifyProxiedRequests([summary]), /successful login/);
+});
+
+test("waits for the passive queue and rejects invalid or stuck queues", async () => {
+  const sizes = ["2", "1", "0"];
+  await waitForPassiveScan(async () => sizes.shift(), { interval: 1 });
+  assert.deepEqual(sizes, []);
+  await assert.rejects(waitForPassiveScan(async () => "not a number"), /invalid passive scan queue/);
+  await assert.rejects(waitForPassiveScan(async () => "1", { timeout: 1, interval: 1 }), /did not finish/);
+});
