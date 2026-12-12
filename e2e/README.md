@@ -31,9 +31,9 @@ All factories below come from `../support/objects.js` when imported by a test in
 | `taskDialog` (existing task) | `secEffort`, `inpHours`, `inpWorkNote`, `btnLogEffort`, `rowEffort`, `secActivity`, `inpComment`, `btnComment`, `secDependencies`, `inpDependencySearch`, `selDependencyTask`, `selRelationship`, `btnAddDependency`, `btnRemoveDependency(title)`, `secApproval`, `inpApprovalNote`, `btnRequestClosure`, `rowApproval` |
 | `timeline(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `grpRange`, `btnRange(name)`, `btnPrevious`, `btnToday`, `btnNext`, `chkCompleted`, `btnProject(name)` |
 | `reports(page)` | `sec`, `metric(label)`, `statusCount(status)`, `rowTask(title)`, `btnReport(name)`, `btnExcel`, `btnCsv`, `btnPrint`, `msgError` |
-| `workspaceDialog(page, name)` | `dlg`, `btnClose`, `inpMember`, `selRole`, `btnAddMember`, `selMemberRole(name)`, `btnRemoveMember(name)`, `inpWorkspace`, `btnCreate`, `msgError` |
+| `workspaceDialog(page, name)` | `dlg`, `btnClose`, `txtMemberCount`, `inpMember`, `selRole`, `btnAddMember`, `selMemberRole(name)`, `btnRemoveMember(name)`, `inpWorkspace`, `btnCreate`, `msgError` |
 | `projectsPage(page)` | `tabProjects`, `tabDepartments`, `inpSearchProjects`, `inpSearchDepartments`, `btnNewProject`, `btnNewDepartment`, `row(name)`, `txtEmpty` |
-| `projectsDialog(page)` | `dlg`, `btnClose`, `field(label)` (project form), `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
+| `projectsDialog(page)` | `dlg`, `btnClose`, `field(label)` (project form), `btnCreate`, `btnSave`, `btnDelete`, `msgError`, `secResources`, `selResourceMember`, `inpResourceHours`, `btnAddResource`, `inpMemberHours(name)`, `rowResource(name)` |
 | `departmentDialog(page, mode)` | `dlg`, `inpName`, `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
 | `capacityPage(page)` | `dlg` (member capacity region, not a dialog), `rowMember(name)`, `inpHours(row)`, `btnSave(row)`, `msgError` |
 | `configDialog(page)` | `dlg`, `field(label)`, `chk(label)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |
@@ -84,6 +84,8 @@ See [`tests/task-lifecycle.spec.js`](./tests/task-lifecycle.spec.js) for a creat
 Use `recordTransition` from [`support/daymark.js`](./support/daymark.js) to record relevant values before and after an action. Pass a `read` function, an `action`, and the expected `before` and `after` values; when the initial value varies, omit `before` to record it as a measured baseline. For read-only or rejected actions, verify that the relevant value remains unchanged. Comparisons are type-strict, including nested values, and the JSON attachment records values, types and pass/fail results. Only record non-sensitive test data.
 
 [`tests/task-counts.spec.js`](./tests/task-counts.spec.js) records a baseline for each checked count, then compares both the total and the change from the previous review after creating each task and moving one to Completed. Each review prints and attaches its baseline, previous value, expected and actual changes and counts, and pass/fail results. Highlighted screenshots cover the project, forms, counts, task statuses, and cleanup. Cleanup is also retried in teardown if the test fails. Run it with `npm run test:e2e -- e2e/tests/task-counts.spec.js` and view the attachments with `npx playwright show-report`.
+
+[`tests/member-project-assignments.spec.js`](./tests/member-project-assignments.spec.js) adds ten existing demo accounts to Northwind, changes their workspace roles, allocates them across two new projects, and assigns them to project tasks with five task roles. Each change has before/after API evidence; aggregate metrics, reload checks, and screenshots verify persistence. The test removes its tasks, projects, allocations, and memberships even after failure. The seeded accounts themselves remain unchanged. Run with `npm run test:e2e -- e2e/tests/member-project-assignments.spec.js`.
 
 ## Data, isolation, and troubleshooting
 

@@ -207,6 +207,7 @@ export function workspaceDialog(page, name) {
   const dlg = page.getByRole("dialog", { name, exact: true });
   return {
     dlg,
+    txtMemberCount: dlg.locator(".team-members h3 span"),
     btnClose: dlg.getByRole("button", { name: "Close dialog" }),
     inpMember: field(dlg, "Add an existing account"),
     selRole: field(dlg, "Team role"),
@@ -221,6 +222,7 @@ export function workspaceDialog(page, name) {
 
 export function projectsDialog(page) {
   const dlg = page.getByRole("dialog", { name: /^(Edit project|Create a project)$/ });
+  const secResources = dlg.getByRole("region", { name: "Project resources" });
   return {
     dlg,
     btnClose: dlg.getByRole("button", { name: "Close project form" }),
@@ -229,6 +231,12 @@ export function projectsDialog(page) {
     btnSave: dlg.getByRole("button", { name: "Save project" }),
     btnDelete: dlg.getByRole("button", { name: "Delete project" }),
     msgError: dlg.getByRole("alert"),
+    secResources,
+    selResourceMember: secResources.getByLabel("Workspace member"),
+    inpResourceHours: secResources.getByLabel("Project hours/week", { exact: true }),
+    btnAddResource: secResources.getByRole("button", { name: "Add resource" }),
+    inpMemberHours: (name) => secResources.getByLabel(`${name} project hours per week`),
+    rowResource: (name) => secResources.locator(".resource-row").filter({ has: page.getByText(name, { exact: true }) }),
   };
 }
 
