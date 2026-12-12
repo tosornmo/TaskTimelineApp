@@ -9,6 +9,7 @@ import {
   isoDate,
   openTask,
   openTasksPage,
+  recordTransition,
 } from "../support/daymark.js";
 import { shell, taskDialog, taskRow } from "../support/objects.js";
 
@@ -79,7 +80,12 @@ test.describe("Task lifecycle", () => {
     });
 
     await test.step("Save the task", async () => {
-      await form.btnSave.click();
+      await recordTransition("Create lifecycle task", {
+        read: async () => (await api.findTasks(TASK.title)).filter((task) => task.title === TASK.title).length,
+        before: 0,
+        action: () => form.btnSave.click(),
+        after: 1,
+      });
       await expect(dialog, "Saving the task should close the dialog").toBeHidden();
     });
 
@@ -124,8 +130,15 @@ test.describe("Task lifecycle", () => {
 
     await test.step("Move the task from Open to In Progress", async () => {
       await expect(form.selStatus, "The task should be Open before the status change").toHaveValue("Open");
-      await form.selStatus.selectOption("In Progress");
-      await form.btnSave.click();
+      await recordTransition("Lifecycle task status", {
+        read: async () => (await (await api.getTask(taskId)).json()).status,
+        before: "Open",
+        action: async () => {
+          await form.selStatus.selectOption("In Progress");
+          await form.btnSave.click();
+        },
+        after: "In Progress",
+      });
       await expect(dialog, "Saving the status should close the dialog").toBeHidden();
     });
 
@@ -155,9 +168,18 @@ test.describe("Task lifecycle", () => {
     const form = taskDialog(page);
 
     await test.step("Set estimated and remaining effort", async () => {
-      await form.inpEstimate.fill("8");
-      await form.inpRemaining.fill("6");
-      await form.btnSave.click();
+      await recordTransition("Planned task effort", {
+        read: async () => {
+          const task = await (await api.getTask(taskId)).json();
+          return { estimate: task.estimated_effort_hours, remaining: task.remaining_effort_hours };
+        },
+        action: async () => {
+          await form.inpEstimate.fill("8");
+          await form.inpRemaining.fill("6");
+          await form.btnSave.click();
+        },
+        after: { estimate: 8, remaining: 6 },
+      });
       await expect(dialog, "Saving planned effort should close the dialog").toBeHidden();
     });
 
@@ -190,13 +212,29 @@ test.describe("Task lifecycle", () => {
     };
 
     await test.step("Log 1.5 hours", async () => {
-      await logEffort("1.5", "Drafted the rollout checklist");
+      await recordTransition("First effort entry", {
+        read: async () => {
+          const task = await (await api.getTask(taskId)).json();
+          return { logged: task.actual_effort_hours, remaining: task.remaining_effort_hours };
+        },
+        before: { logged: 0, remaining: 6 },
+        action: () => logEffort("1.5", "Drafted the rollout checklist"),
+        after: { logged: 1.5, remaining: 4.5 },
+      });
       await expect(effort, "After logging 1.5 hours, remaining and logged totals should update").toContainText("Remaining 4.5 h · Logged 1.5 h");
       await expect(form.rowEffort, "The first time entry should appear").toHaveCount(1);
     });
 
     await test.step("Log another 2 hours", async () => {
-      await logEffort("2", "Reviewed the checklist with Noah");
+      await recordTransition("Second effort entry", {
+        read: async () => {
+          const task = await (await api.getTask(taskId)).json();
+          return { logged: task.actual_effort_hours, remaining: task.remaining_effort_hours };
+        },
+        before: { logged: 1.5, remaining: 4.5 },
+        action: () => logEffort("2", "Reviewed the checklist with Noah"),
+        after: { logged: 3.5, remaining: 2.5 },
+      });
       await expect(effort, "After logging another 2 hours, totals should reflect both entries").toContainText("Remaining 2.5 h · Logged 3.5 h");
       await expect(form.rowEffort, "Both time entries should appear").toHaveCount(2);
       await expect(form.rowEffort.first(), "The latest entry should show 2 hours logged by Ava").toContainText(/2 h · Ava Lindqvist/);
@@ -231,7 +269,12 @@ test.describe("Task lifecycle", () => {
         expect(confirm.type(), "Deleting a task should request confirmation").toBe("confirm");
         await confirm.accept();
       });
-      await taskRow(row, TASK.title).btnDelete.click();
+      await recordTransition("Delete lifecycle task", {
+        read: async () => (await api.getTask(taskId)).status(),
+        before: 200,
+        action: () => taskRow(row, TASK.title).btnDelete.click(),
+        after: 404,
+      });
     });
 
     await test.step("The task is gone from the list", async () => {

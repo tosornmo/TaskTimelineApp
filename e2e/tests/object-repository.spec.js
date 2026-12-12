@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import * as allure from "allure-js-commons";
-import { isoDate, storedSession, WORKSPACE } from "../support/daymark.js";
+import { isoDate, recordTransition, storedSession, WORKSPACE } from "../support/daymark.js";
 import {
   auditDialog, capacityPage, configDialog, departmentDialog, notifications, overview,
   projectsDialog, projectsPage, reports, shell, taskDialog, tasks, timeline, workspaceDialog,
@@ -15,11 +15,18 @@ test("reusable objects locate the main workspace controls", async ({ page }) => 
   await expect(app.selWorkspace.locator("option:checked"), "The app should show the selected workspace").toHaveText(WORKSPACE);
   await expect(overview(page).secSummary, "The overview summary should be visible").toBeVisible();
 
-  await app.btnWorkspace.click();
   const workspace = workspaceDialog(page, WORKSPACE);
-  await expect(workspace.inpMember, "Workspace management should expose the member field").toBeVisible();
-  await expect(workspace.selRole, "Workspace management should expose the role selector").toBeVisible();
-  await workspace.btnClose.click();
+  await recordTransition("Read-only workspace controls", {
+    read: () => app.selWorkspace.locator("option:checked").innerText(),
+    before: WORKSPACE,
+    action: async () => {
+      await app.btnWorkspace.click();
+      await expect(workspace.inpMember, "Workspace management should expose the member field").toBeVisible();
+      await expect(workspace.selRole, "Workspace management should expose the role selector").toBeVisible();
+      await workspace.btnClose.click();
+    },
+    after: WORKSPACE,
+  });
 
   await app.btnProjects.click();
   await expect(page.getByLabel("Search projects")).toBeVisible();
@@ -91,9 +98,15 @@ test("search for a missing task", async ({ page }) => {
     await list.tabScope("All").click();
   });
   await test.step("Search and verify the result", async () => {
-    await list.inpSearch.fill(title);
-    await expect(list.rowTask(title), "Searching for a nonexistent task should return no rows").toHaveCount(0);
-    await expect(page.getByText("Nothing matches just yet."), "An empty search should show the no-results message").toBeVisible();
+    await recordTransition("Search for a missing task", {
+      read: () => list.rowTask(title).count(),
+      before: 0,
+      action: async () => {
+        await list.inpSearch.fill(title);
+        await expect(page.getByText("Nothing matches just yet."), "An empty search should show the no-results message").toBeVisible();
+      },
+      after: 0,
+    });
   });
 });
 
@@ -116,12 +129,22 @@ test("create and edit projects and departments", async ({ page }) => {
   await page.getByRole("button", { name: "New department" }).click();
   const departmentDialog = page.getByRole("dialog", { name: "Create a department" });
   await departmentDialog.getByLabel("Department name").fill(department);
-  await departmentDialog.getByRole("button", { name: "Create department" }).click();
+  await recordTransition("Create department", {
+    read: () => row(department).count(),
+    before: 0,
+    action: () => departmentDialog.getByRole("button", { name: "Create department" }).click(),
+    after: 1,
+  });
   await expect(row(department)).toBeVisible();
   await row(department).click();
   const editDepartment = page.getByRole("dialog", { name: "Edit department" });
   await editDepartment.getByLabel("Department name").fill(renamedDepartment);
-  await editDepartment.getByRole("button", { name: "Save department" }).click();
+  await recordTransition("Rename department", {
+    read: async () => ({ original: await row(department).count(), renamed: await row(renamedDepartment).count() }),
+    before: { original: 1, renamed: 0 },
+    action: () => editDepartment.getByRole("button", { name: "Save department" }).click(),
+    after: { original: 0, renamed: 1 },
+  });
   await expect(row(renamedDepartment)).toBeVisible();
 
   await page.getByRole("tab", { name: /^Projects/ }).click();
@@ -130,7 +153,12 @@ test("create and edit projects and departments", async ({ page }) => {
   await manager.field("Project name").fill(project);
   await manager.field("Department").selectOption({ label: renamedDepartment });
   await manager.field("Program").fill("Launch program");
-  await manager.btnCreate.click();
+  await recordTransition("Create project", {
+    read: () => row(project).count(),
+    before: 0,
+    action: () => manager.btnCreate.click(),
+    after: 1,
+  });
   await expect(row(project)).toContainText(renamedDepartment);
   await page.getByLabel("Search projects").fill("Launch program");
   await expect(row(project)).toBeVisible();
@@ -139,7 +167,12 @@ test("create and edit projects and departments", async ({ page }) => {
   await expect(manager.field("Project name")).toHaveValue(project);
   await manager.field("Project name").fill(renamedProject);
   await manager.field("Mitigation plan").fill("Review before launch.");
-  await manager.btnSave.click();
+  await recordTransition("Rename project", {
+    read: async () => ({ original: await row(project).count(), renamed: await row(renamedProject).count() }),
+    before: { original: 1, renamed: 0 },
+    action: () => manager.btnSave.click(),
+    after: { original: 0, renamed: 1 },
+  });
   await expect(row(renamedProject)).toBeVisible();
 
   await page.reload();
@@ -152,8 +185,15 @@ test("create and edit projects and departments", async ({ page }) => {
   await shell(page).lnkCapacity.click();
   const capacity = capacityPage(page);
   const ava = capacity.rowMember("Ava Lindqvist");
-  await capacity.inpHours(ava).fill("5");
-  await ava.getByRole("button", { name: "Save" }).click();
+  await recordTransition("Workspace member capacity", {
+    read: () => capacity.inpHours(ava).inputValue(),
+    action: async () => {
+      await capacity.inpHours(ava).fill("5");
+      await ava.getByRole("button", { name: "Save" }).click();
+      await expect(ava).toContainText("0 / 5 h/week allocated to projects");
+    },
+    after: "5",
+  });
   await expect(ava).toContainText("0 / 5 h/week allocated to projects");
   await shell(page).btnProjects.click();
 
@@ -162,7 +202,14 @@ test("create and edit projects and departments", async ({ page }) => {
   await resources.getByLabel("Workspace member").selectOption({ label: "Ava Lindqvist" });
   await resources.getByLabel("Project hours/week", { exact: true }).fill("6");
   await expect(resources).toContainText("6 / 5 h/week allocated in workspace · Over capacity");
-  await resources.getByRole("button", { name: "Add resource" }).click();
+  const projectHours = resources.getByLabel("Ava Lindqvist project hours per week");
+  const readProjectHours = async () => await projectHours.count() ? projectHours.inputValue() : null;
+  await recordTransition("Add project allocation", {
+    read: readProjectHours,
+    before: null,
+    action: () => resources.getByRole("button", { name: "Add resource" }).click(),
+    after: "6",
+  });
   await expect(resources.getByLabel("Ava Lindqvist project hours per week")).toHaveValue("6");
   await expect(resources).toContainText("Project allocation: 6 h/week");
   await manager.btnClose.click();
@@ -171,15 +218,28 @@ test("create and edit projects and departments", async ({ page }) => {
   await row(renamedProject).click();
   await expect(resources.getByLabel("Ava Lindqvist project hours per week")).toHaveValue("6");
   await expect(resources).toContainText("6 / 5 h/week allocated in workspace · Over capacity");
-  await resources.getByLabel("Ava Lindqvist project hours per week").fill("3");
-  await resources.locator(".resource-row").getByRole("button", { name: "Save" }).click();
+  await recordTransition("Update project allocation", {
+    read: readProjectHours,
+    before: "6",
+    action: async () => {
+      await projectHours.fill("3");
+      await resources.locator(".resource-row").getByRole("button", { name: "Save" }).click();
+      await expect(resources).toContainText("3 / 5 h/week allocated in workspace");
+    },
+    after: "3",
+  });
   await expect(resources).toContainText("3 / 5 h/week allocated in workspace");
   await manager.btnClose.click();
   await row("Customer Portal Refresh").click();
   await resources.getByLabel("Workspace member").selectOption({ label: "Ava Lindqvist" });
   await resources.getByLabel("Project hours/week", { exact: true }).fill("4");
   await expect(resources).toContainText("7 / 5 h/week allocated in workspace · Over capacity");
-  await resources.getByRole("button", { name: "Add resource" }).click();
+  await recordTransition("Add allocation to another project", {
+    read: readProjectHours,
+    before: null,
+    action: () => resources.getByRole("button", { name: "Add resource" }).click(),
+    after: "4",
+  });
   await expect(resources.getByLabel("Ava Lindqvist project hours per week")).toHaveValue("4");
   await manager.btnClose.click();
   await shell(page).lnkCapacity.click();
@@ -187,7 +247,12 @@ test("create and edit projects and departments", async ({ page }) => {
   await shell(page).btnProjects.click();
   await row("Customer Portal Refresh").click();
   page.once("dialog", (dialog) => dialog.accept());
-  await resources.getByRole("button", { name: "Remove Ava Lindqvist from project" }).click();
+  await recordTransition("Remove project allocation", {
+    read: readProjectHours,
+    before: "4",
+    action: () => resources.getByRole("button", { name: "Remove Ava Lindqvist from project" }).click(),
+    after: null,
+  });
   await expect(resources.getByLabel("Ava Lindqvist project hours per week")).toHaveCount(0);
   await manager.btnClose.click();
   await shell(page).lnkCapacity.click();
@@ -196,8 +261,12 @@ test("create and edit projects and departments", async ({ page }) => {
   await row(renamedProject).click();
   await manager.field("Project name").fill("Unsaved");
   page.once("dialog", (dialog) => dialog.dismiss());
-  await manager.btnClose.click();
-  await expect(manager.field("Project name")).toHaveValue("Unsaved");
+  await recordTransition("Cancel discarding project changes", {
+    read: () => manager.field("Project name").inputValue(),
+    before: "Unsaved",
+    action: () => manager.btnClose.click(),
+    after: "Unsaved",
+  });
 });
 
 test("UC-20–22: distinguish empty results and show duplicate department errors", async ({ page, request }) => {
@@ -223,15 +292,27 @@ test("UC-20–22: distinguish empty results and show duplicate department errors
   await structure.btnNewDepartment.click();
   const create = departmentDialog(page, "new");
   await create.inpName.fill("Operations");
-  await create.btnCreate.click();
+  await recordTransition("Create first department", {
+    read: () => structure.row("Operations").count(),
+    before: 0,
+    action: () => create.btnCreate.click(),
+    after: 1,
+  });
   await expect(structure.row("Operations")).toBeVisible();
   await structure.inpSearchDepartments.fill("missing");
   await expect(structure.txtEmpty).toContainText("Nothing matches just yet.");
   await structure.inpSearchDepartments.clear();
   await structure.btnNewDepartment.click();
   await create.inpName.fill("Operations");
-  await create.btnCreate.click();
-  await expect(create.msgError).toContainText("That department already exists.");
+  await recordTransition("Reject duplicate department", {
+    read: () => structure.row("Operations").count(),
+    before: 1,
+    action: async () => {
+      await create.btnCreate.click();
+      await expect(create.msgError).toContainText("That department already exists.");
+    },
+    after: 1,
+  });
   await expect(create.inpName).toHaveValue("Operations");
 });
 
@@ -259,8 +340,15 @@ test("UC-20: readers cannot open the project management page", async ({ page, re
   await page.goto("/#projects");
   await expect(shell(page).selWorkspace.locator("option:checked")).toHaveText(WORKSPACE);
   await expect(page.getByText("Only workspace administrators and managers can manage projects and departments.")).toBeVisible();
-  await expect(shell(page).btnProjects).toHaveCount(0);
-  await expect(projectsPage(page).btnNewProject).toHaveCount(0);
+  await recordTransition("Reader project access", {
+    read: async () => ({ navigation: await shell(page).btnProjects.count(), create: await projectsPage(page).btnNewProject.count() }),
+    before: { navigation: 0, create: 0 },
+    action: async () => {
+      await page.reload();
+      await expect(page.getByText("Only workspace administrators and managers can manage projects and departments.")).toBeVisible();
+    },
+    after: { navigation: 0, create: 0 },
+  });
 });
 
 test("UC-09: save, restore and delete a filtered task view", async ({ page, request }) => {
@@ -294,14 +382,24 @@ test("UC-09: save, restore and delete a filtered task view", async ({ page, requ
     await expect(list.rowTask(`${query} Low`)).toHaveCount(0);
     await list.btnSaveView.click();
     await list.inpViewName.fill(viewName);
-    await list.btnSave.click();
+    await recordTransition("Save task view", {
+      read: () => list.selSavedView.getByRole("option", { name: viewName }).count(),
+      before: 0,
+      action: () => list.btnSave.click(),
+      after: 1,
+    });
     await expect(list.selSavedView.locator("option:checked")).toHaveText(viewName);
     await page.reload();
     await list.selSavedView.selectOption({ label: viewName });
     await expect(list.inpSearch).toHaveValue(query);
     await expect(list.rowTask(`${query} High`)).toBeVisible();
     await expect(list.rowTask(`${query} Low`)).toHaveCount(0);
-    await list.btnDeleteView.click();
+    await recordTransition("Delete task view", {
+      read: () => list.selSavedView.getByRole("option", { name: viewName }).count(),
+      before: 1,
+      action: () => list.btnDeleteView.click(),
+      after: 0,
+    });
     await expect(list.selSavedView.getByRole("option", { name: viewName })).toHaveCount(0);
   } finally {
     for (const id of taskIds) {
@@ -338,18 +436,41 @@ test("UC-21–22: confirm project and department deletion without losing linked 
     const structure = projectsPage(page);
     await structure.row(projectName).click();
     const edit = projectsDialog(page);
+    const projectState = async () => {
+      const response = await request.get(`/api/tasks/${taskId}`, { headers });
+      expect(response.status()).toBe(200);
+      const linkedTask = await response.json();
+      return { projectRows: await structure.row(projectName).count(), taskProjectId: linkedTask.project_id, taskProject: linkedTask.project };
+    };
     page.once("dialog", (dialog) => dialog.dismiss());
-    await edit.btnDelete.click();
-    await expect(edit.dlg).toBeVisible();
+    await recordTransition("Cancel project deletion", {
+      read: projectState,
+      before: { projectRows: 1, taskProjectId: projectId, taskProject: projectName },
+      action: async () => {
+        await edit.btnDelete.click();
+        await expect(edit.dlg).toBeVisible();
+      },
+      after: { projectRows: 1, taskProjectId: projectId, taskProject: projectName },
+    });
     page.once("dialog", (dialog) => dialog.accept());
-    await edit.btnDelete.click();
+    await recordTransition("Delete project", {
+      read: projectState,
+      before: { projectRows: 1, taskProjectId: projectId, taskProject: projectName },
+      action: () => edit.btnDelete.click(),
+      after: { projectRows: 0, taskProjectId: null, taskProject: projectName },
+    });
     await expect(structure.row(projectName)).toHaveCount(0);
     projectId = null;
     await structure.tabDepartments.click();
     await structure.row(departmentName).click();
     const departmentEdit = departmentDialog(page, "edit");
     page.once("dialog", (dialog) => dialog.accept());
-    await departmentEdit.btnDelete.click();
+    await recordTransition("Delete department", {
+      read: () => structure.row(departmentName).count(),
+      before: 1,
+      action: () => departmentEdit.btnDelete.click(),
+      after: 0,
+    });
     await expect(structure.row(departmentName)).toHaveCount(0);
     departmentId = null;
     const remaining = await request.get(`/api/tasks/${taskId}`, { headers });

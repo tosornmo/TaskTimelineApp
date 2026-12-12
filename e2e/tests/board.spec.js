@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import * as allure from "allure-js-commons";
-import { isoDate, storedSession, WORKSPACE } from "../support/daymark.js";
+import { isoDate, recordTransition, storedSession, WORKSPACE } from "../support/daymark.js";
 import { board, shell } from "../support/objects.js";
 
 test.describe("Task board", () => {
@@ -41,7 +41,12 @@ test.describe("Task board", () => {
     await expect(card, "A manager should be able to drag the task").toHaveAttribute("draggable", "true");
 
     await test.step("Drag the task to In Progress", async () => {
-      await card.dragTo(view.secColumn("In Progress"));
+      await recordTransition("Drag board task", {
+        read: async () => (await (await request.get(`/api/tasks/${task.id}`, { headers })).json()).status,
+        before: "Open",
+        action: () => card.dragTo(view.secColumn("In Progress")),
+        after: "In Progress",
+      });
       await expect(view.secColumn("In Progress").getByRole("button", { name: task.title }), "The card should move to In Progress").toBeVisible();
       await expect(view.msgStatus, "The board should confirm the move").toContainText("moved to In Progress");
       const response = await request.get(`/api/tasks/${task.id}`, { headers });
@@ -49,13 +54,26 @@ test.describe("Task board", () => {
     });
 
     await test.step("Use the menu to move to Completed", async () => {
-      await view.selStatus(task.title).selectOption("Completed");
+      await recordTransition("Complete board task", {
+        read: async () => (await (await request.get(`/api/tasks/${task.id}`, { headers })).json()).status,
+        before: "In Progress",
+        action: () => view.selStatus(task.title).selectOption("Completed"),
+        after: "Completed",
+      });
       await expect(view.secColumn("Completed").getByRole("button", { name: task.title }), "The menu should move the card to Completed").toBeVisible();
       await expect(view.selStatus(task.title).locator("option[value='Draft']"), "An unavailable transition should not appear in the menu").toHaveCount(0);
     });
 
     await test.step("Surface a blocked closure without moving the card", async () => {
-      await view.selStatus(task.title).selectOption("Closed");
+      await recordTransition("Rejected board closure", {
+        read: async () => (await (await request.get(`/api/tasks/${task.id}`, { headers })).json()).status,
+        before: "Completed",
+        action: async () => {
+          await view.selStatus(task.title).selectOption("Closed");
+          await expect(view.msgError).toContainText("Request closure approval before closing this task.");
+        },
+        after: "Completed",
+      });
       await expect(view.msgError, "The board should explain why closure was rejected").toContainText("Request closure approval before closing this task.");
       await expect(view.secColumn("Completed").getByRole("button", { name: task.title }), "A rejected closure should leave the card in Completed").toBeVisible();
       await expect(view.selStatus(task.title), "The status selector should revert to Completed").toHaveValue("Completed");
@@ -85,9 +103,16 @@ test.describe("Task board", () => {
     await page.goto("/#board");
     const view = board(page);
     await view.inpSearch.fill(task.title);
-    await expect(view.cardTask(task.title), "The reader should see the task card").toBeVisible();
-    await expect(view.cardTask(task.title), "The reader should not be able to drag the card").toHaveAttribute("draggable", "false");
-    await expect(view.selStatus(task.title), "The reader should not be able to change the status").toBeDisabled();
+    await recordTransition("Reader board permissions", {
+      read: async () => (await (await request.get(`/api/tasks/${task.id}`, { headers })).json()).status,
+      before: "Open",
+      action: async () => {
+        await expect(view.cardTask(task.title), "The reader should see the task card").toBeVisible();
+        await expect(view.cardTask(task.title), "The reader should not be able to drag the card").toHaveAttribute("draggable", "false");
+        await expect(view.selStatus(task.title), "The reader should not be able to change the status").toBeDisabled();
+      },
+      after: "Open",
+    });
   });
 
   test("loads additional cards in a populated column", async ({ page, request }) => {
@@ -107,7 +132,12 @@ test.describe("Task board", () => {
       await view.inpSearch.fill(prefix);
       const column = view.secColumn("Open");
       await expect(column.locator(".board-card"), "The filtered Open column should initially display 20 cards").toHaveCount(20);
-      await column.getByRole("button", { name: "Show more · 1 remaining", exact: true }).click();
+      await recordTransition("Board pagination", {
+        read: () => column.locator(".board-card").count(),
+        before: 20,
+        action: () => column.getByRole("button", { name: "Show more · 1 remaining", exact: true }).click(),
+        after: 21,
+      });
       await expect(column.locator(".board-card"), "Show more should load the remaining card").toHaveCount(21);
     } finally {
       for (const id of createdIds) {
@@ -140,9 +170,23 @@ test.describe("Task board", () => {
       await expect(view.secColumn("Open").locator(".board-card")).toHaveCount(0);
       await expect(view.secProject(first.name).getByRole("button", { name: other.title, exact: true })).toHaveCount(0);
       const card = view.cardTask(task.title);
-      await card.dragTo(view.secColumn("In Progress", second.name));
+      const readStatus = async () => {
+        const persisted = await (await request.get(`/api/tasks/${task.id}`, { headers })).json();
+        return { project: persisted.project_id, status: persisted.status };
+      };
+      await recordTransition("Rejected cross-project move", {
+        read: readStatus,
+        before: { project: first.id, status: "Open" },
+        action: () => card.dragTo(view.secColumn("In Progress", second.name)),
+        after: { project: first.id, status: "Open" },
+      });
       await expect(view.secColumn("Open", first.name).getByRole("button", { name: task.title, exact: true })).toBeVisible();
-      await card.dragTo(view.secColumn("In Progress", first.name));
+      await recordTransition("Move within project", {
+        read: readStatus,
+        before: { project: first.id, status: "Open" },
+        action: () => card.dragTo(view.secColumn("In Progress", first.name)),
+        after: { project: first.id, status: "In Progress" },
+      });
       await expect(view.secColumn("In Progress", first.name).getByRole("button", { name: task.title, exact: true })).toBeVisible();
       const persisted = await (await request.get(`/api/tasks/${task.id}`, { headers })).json();
       expect(persisted.project_id).toBe(first.id);

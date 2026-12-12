@@ -43,6 +43,9 @@ export function shell(page) {
 export function tasks(page) {
   const grpWhose = page.getByRole("group", { name: "Whose tasks" });
   const dlgFilters = page.getByRole("dialog", { name: "Task filters" });
+  const tabScope = (name) => page.getByRole("tab", {
+    name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i"),
+  });
   return {
     grpWhose,
     btnMine: grpWhose.getByRole("button", { name: "My tasks" }),
@@ -58,12 +61,13 @@ export function tasks(page) {
     inpViewName: page.getByLabel("Saved view name"),
     btnSave: page.getByRole("button", { name: "Save view", exact: true }),
     btnDeleteView: page.getByRole("button", { name: "Delete saved view" }),
-    tabScope: (name) => page.getByRole("tab", {
-      name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i"),
-    }),
+    tabScope,
+    sec: page.locator(".tasks-view"),
+    txtScopeCount: (name) => tabScope(name).locator("span"),
     rowTask: (title) => page.locator("article.task-row").filter({
       has: page.locator("button.task-main").getByText(title, { exact: true }),
     }),
+    txtEmpty: page.locator(".tasks-view .list-empty"),
     msgError: page.locator(".tasks-view").getByRole("alert"),
   };
 }
@@ -139,8 +143,10 @@ export function taskDialog(page, mode = "edit") {
 }
 
 export function overview(page) {
+  const secSummary = page.getByRole("region", { name: "Task summary" });
   return {
-    secSummary: page.getByRole("region", { name: "Task summary" }),
+    secSummary,
+    card: (label) => secSummary.getByRole("button").filter({ has: page.locator(".stat-label").getByText(label, { exact: true }) }),
     sec: page.locator(".page-overview"),
   };
 }
@@ -154,6 +160,7 @@ export function board(page) {
     inpSearch: page.getByLabel("Search board tasks"),
     secProject: (name) => page.getByRole("region", { name: `Project: ${name}`, exact: true }),
     secColumn: (status, project = "No project") => page.getByRole("region", { name: `Project: ${project}`, exact: true }).getByRole("region", { name: `${status} column`, exact: true }),
+    txtColumnCount: (status, project = "No project") => page.getByRole("region", { name: `Project: ${project}`, exact: true }).getByRole("region", { name: `${status} column`, exact: true }).locator(".board-column-heading .group-count"),
     cardTask: (title) => page.locator(".board-card").filter({
       has: page.getByRole("button", { name: title, exact: true }),
     }),
@@ -184,6 +191,10 @@ export function reports(page) {
   const sec = page.locator("#reports");
   return {
     sec,
+    metric: (label) => sec.locator(".report-metric").filter({ has: page.getByText(label, { exact: true }) }),
+    statusCount: (status) => sec.locator(".report-card").filter({ has: page.getByRole("heading", { name: "Tasks by status", exact: true }) })
+      .locator(".report-bar-row").filter({ has: page.getByText(status, { exact: true }) }).locator("strong"),
+    rowTask: (title) => sec.locator(".report-table tbody tr").filter({ has: page.getByRole("cell", { name: title, exact: true }) }),
     btnReport: (name) => sec.getByRole("navigation", { name: "Standard reports" }).getByRole("button", { name, exact: true }),
     btnExcel: sec.getByRole("button", { name: "Export Excel" }),
     btnCsv: sec.getByRole("button", { name: "Export CSV" }),

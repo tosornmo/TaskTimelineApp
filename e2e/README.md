@@ -23,14 +23,14 @@ All factories below come from `../support/objects.js` when imported by a test in
 | --- | --- |
 | `auth(page)` | `inpEmail`, `inpPassword`, `inpName`, `btnSignIn`, `btnRegister`, `btnCreateAccount`, `btnLoginMode`, `msgError` |
 | `shell(page)` | `selWorkspace`, `btnWorkspace`, `lnkOverview`, `lnkTasks`, `lnkBoard`, `lnkTimeline`, `lnkReports`, `btnProjects`, `lnkCapacity`, `btnConfig`, `btnAudit`, `btnSignOut`, `btnNewTask`, `btnNotifications`, `msgError` |
-| `overview(page)` | `sec`, `secSummary` |
-| `board(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `secProject(name)`, `secColumn(status, project = "No project")`, `cardTask(title)`, `selStatus(title)`, `msgError`, `msgStatus` |
-| `tasks(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `btnFilters`, `dlgFilters`, `filter(label)`, `btnFilterDone`, `selSort`, `selSavedView`, `btnSaveView`, `inpViewName`, `btnSave`, `btnDeleteView`, `tabScope(name)`, `rowTask(title)`, `msgError` |
+| `overview(page)` | `sec`, `secSummary`, `card(label)` |
+| `board(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `secProject(name)`, `secColumn(status, project = "No project")`, `txtColumnCount(status, project)`, `cardTask(title)`, `selStatus(title)`, `msgError`, `msgStatus` |
+| `tasks(page)` | `sec`, `grpWhose`, `btnMine`, `btnEveryone`, `inpSearch`, `btnFilters`, `dlgFilters`, `filter(label)`, `btnFilterDone`, `selSort`, `selSavedView`, `btnSaveView`, `inpViewName`, `btnSave`, `btnDeleteView`, `tabScope(name)`, `txtScopeCount(name)`, `rowTask(title)`, `txtEmpty`, `msgError` |
 | `taskRow(row, title)` | `row`, `btnOpen`, `btnDelete`, `btnComplete`, `btnReopen`, `txtStatus`, `txtPriority` |
 | `taskDialog(page, mode)` | `dlg`, `field(label)`, `inpTitle`, `inpDetails`, `inpStart`, `inpDue`, `selStatus`, `selPriority`, `inpResponsible`, `inpCategory`, `selProject`, `selDepartment`, `inpProgram`, `inpEstimate`, `inpRemaining`, `selType`, `selRisk`, `selRiskCategory`, `selImpact`, `selProbability`, `selRiskOwner`, `inpMitigation`, `inpProgress`, `chkAssignee(name)`, `selAssigneeRole(name)`, `btnSave`, `btnCancel`, `btnClose`, `msgError` |
 | `taskDialog` (existing task) | `secEffort`, `inpHours`, `inpWorkNote`, `btnLogEffort`, `rowEffort`, `secActivity`, `inpComment`, `btnComment`, `secDependencies`, `inpDependencySearch`, `selDependencyTask`, `selRelationship`, `btnAddDependency`, `btnRemoveDependency(title)`, `secApproval`, `inpApprovalNote`, `btnRequestClosure`, `rowApproval` |
 | `timeline(page)` | `grpWhose`, `btnMine`, `btnEveryone`, `grpRange`, `btnRange(name)`, `btnPrevious`, `btnToday`, `btnNext`, `chkCompleted`, `btnProject(name)` |
-| `reports(page)` | `sec`, `btnReport(name)`, `btnExcel`, `btnCsv`, `btnPrint`, `msgError` |
+| `reports(page)` | `sec`, `metric(label)`, `statusCount(status)`, `rowTask(title)`, `btnReport(name)`, `btnExcel`, `btnCsv`, `btnPrint`, `msgError` |
 | `workspaceDialog(page, name)` | `dlg`, `btnClose`, `inpMember`, `selRole`, `btnAddMember`, `selMemberRole(name)`, `btnRemoveMember(name)`, `inpWorkspace`, `btnCreate`, `msgError` |
 | `projectsPage(page)` | `tabProjects`, `tabDepartments`, `inpSearchProjects`, `inpSearchDepartments`, `btnNewProject`, `btnNewDepartment`, `row(name)`, `txtEmpty` |
 | `projectsDialog(page)` | `dlg`, `btnClose`, `field(label)` (project form), `btnCreate`, `btnSave`, `btnDelete`, `msgError` |
@@ -80,6 +80,10 @@ All factories below come from `../support/objects.js` when imported by a test in
 4. Run `npm run test:e2e -- e2e/tests/your-flow.spec.js` (optionally add `--headed`). Run `npm run test:all` to include all layers and generate the Allure report, then `npm run allure:open`.
 
 See [`tests/task-lifecycle.spec.js`](./tests/task-lifecycle.spec.js) for a create/update/delete flow with UI and API assertions, and [`tests/object-repository.spec.js`](./tests/object-repository.spec.js) for examples across screens. Shared helpers in [`support/daymark.js`](./support/daymark.js) provide `openTasksPage`, `findTaskRow`, `openTask`, `daymarkApi`, `isoDate`, and `attachScreenshot`.
+
+Use `recordTransition` from [`support/daymark.js`](./support/daymark.js) to record relevant values before and after an action. Pass a `read` function, an `action`, and the expected `before` and `after` values; when the initial value varies, omit `before` to record it as a measured baseline. For read-only or rejected actions, verify that the relevant value remains unchanged. Comparisons are type-strict, including nested values, and the JSON attachment records values, types and pass/fail results. Only record non-sensitive test data.
+
+[`tests/task-counts.spec.js`](./tests/task-counts.spec.js) records a baseline for each checked count, then compares both the total and the change from the previous review after creating each task and moving one to Completed. Each review prints and attaches its baseline, previous value, expected and actual changes and counts, and pass/fail results. Highlighted screenshots cover the project, forms, counts, task statuses, and cleanup. Cleanup is also retried in teardown if the test fails. Run it with `npm run test:e2e -- e2e/tests/task-counts.spec.js` and view the attachments with `npx playwright show-report`.
 
 ## Data, isolation, and troubleshooting
 
