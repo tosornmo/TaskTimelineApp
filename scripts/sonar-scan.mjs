@@ -4,7 +4,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { dockerAvailability, sonarEnvironment, sonarRequest } from "./security-tools.mjs";
+import { generateCoverage } from "./coverage.mjs";
+import { dockerAvailability, dockerExecutable, sonarEnvironment, sonarRequest } from "./security-tools.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const resultDir = path.join(root, "security-results", "sonar");
@@ -19,6 +20,8 @@ async function scan() {
   try {
     const docker = await dockerAvailability();
     if (!docker.available) throw new Error(docker.reason);
+    console.log("Generating unit, API and E2E test coverage for SonarQube...");
+    await generateCoverage(root);
     const env = sonarEnvironment(root);
     let token = process.env.SONAR_TOKEN?.trim();
     if (token) credentials = `${token}:`;
@@ -52,7 +55,7 @@ async function scan() {
     const taskId = await new Promise((resolve, reject) => {
       let output = "";
       let id;
-      const child = spawn("docker", [
+      const child = spawn(dockerExecutable(), [
         "compose", "-f", "compose.sonar.yml", "run", "--rm", "--no-deps", "scanner",
       ], { cwd: root, stdio: ["ignore", "pipe", "inherit"], env: { ...env, SONAR_TOKEN: token } });
       child.stdout.on("data", (data) => {

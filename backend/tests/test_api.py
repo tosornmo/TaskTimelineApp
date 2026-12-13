@@ -1,9 +1,13 @@
+import base64
 import os
+import smtplib
 import tempfile
 import unittest
-from datetime import date, datetime, timedelta
+import urllib.error
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import MagicMock, patch
 
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import DateTime, bindparam, create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
 
@@ -14,7 +18,8 @@ os.environ["APP_SECRET_KEY"] = "test-key-not-for-production"
 
 from fastapi.testclient import TestClient
 
-from app.database import Base, engine
+from app import models
+from app.database import Base, SessionLocal, engine
 from app.main import app
 from app.migration_runner import upgrade_database
 
@@ -23,6 +28,15 @@ class TaskApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.client = TestClient(app)
+
+    def test_api_responses_send_security_headers_but_docs_can_load_their_assets(self):
+        for response in (self.client.get("/api/health"), self.client.get("/api/tasks")):
+            self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+            self.assertEqual(response.headers["Content-Security-Policy"], "default-src 'none'; frame-ancestors 'none'")
+        docs = self.client.get("/docs")
+        self.assertEqual(docs.status_code, 200)
+        self.assertEqual(docs.headers["X-Content-Type-Options"], "nosniff")
+        self.assertNotIn("Content-Security-Policy", docs.headers)
 
     def setUp(self):
         Base.metadata.drop_all(bind=engine)
@@ -920,8 +934,10 @@ class TaskApiTests(unittest.TestCase):
             ).scalar()
             self.assertEqual(missing_risk, 0)
             future_rows = db.execute(
-                text("SELECT COUNT(*) FROM task_history WHERE created_at > :now"),
-                {"now": datetime.utcnow()},
+                text("SELECT COUNT(*) FROM task_history WHERE created_at > :now").bindparams(
+                    bindparam("now", type_=DateTime(timezone=True))
+                ),
+                {"now": datetime.now(timezone.utc)},
             ).scalar()
             self.assertEqual(future_rows, 0)
         finally:
@@ -1974,6 +1990,152 @@ class TaskApiTests(unittest.TestCase):
         self.assertGreater(deliveries.json()["pending_deliveries"], 0)
         self.assertFalse(deliveries.json()["email_configured"])
         self.assertFalse(deliveries.json()["teams_configured"])
+
+    def delivery_fixture(self):
+        headers = {"Authorization": "Bearer {}".format(self.register("delivery-admin@example.com"))}
+        team_id = self.client.get("/api/teams", headers=headers).json()[0]["id"]
+        user_id = self.client.get("/api/auth/me", headers=headers).json()["id"]
+        db = SessionLocal()
+        notification = models.Notification(user_id=user_id, team_id=team_id, event="task_due_soon", message="Report is due")
+        db.add(notification)
+        db.flush()
+        due = datetime.now(timezone.utc) - timedelta(minutes=1)
+        return db, notification, due
+
+    def test_notification_delivery_sends_retries_with_backoff_and_fails_permanently(self):
+        from app import notification_delivery
+
+        db, notification, due = self.delivery_fixture()
+        future = datetime.now(timezone.utc) + timedelta(hours=1)
+        rows = {
+            "sent": models.NotificationDelivery(notification_id=notification.id, channel="email", recipient="a@example.com", next_attempt_at=due),
+            "retry": models.NotificationDelivery(notification_id=notification.id, channel="teams", recipient="teams", next_attempt_at=due, attempts=1),
+            "failed": models.NotificationDelivery(notification_id=notification.id, channel="sms", recipient="+4700000000", next_attempt_at=due, attempts=4),
+            "not_due": models.NotificationDelivery(notification_id=notification.id, channel="email", recipient="b@example.com", next_attempt_at=future),
+        }
+        db.add_all(rows.values())
+        db.commit()
+        ids = {name: row.id for name, row in rows.items()}
+        db.close()
+
+        before = datetime.now(timezone.utc).replace(tzinfo=None)
+        with patch.object(notification_delivery, "send_email") as send_email, patch.object(
+            notification_delivery, "send_teams_message", side_effect=urllib.error.URLError("offline")
+        ) as send_teams:
+            self.assertEqual(notification_delivery.deliver_pending_notifications(), 3)
+        send_email.assert_called_once_with("a@example.com", "Task Timeline notification", "Report is due")
+        send_teams.assert_called_once_with("Report is due")
+
+        db = SessionLocal()
+        try:
+            result = {name: db.get(models.NotificationDelivery, row_id) for name, row_id in ids.items()}
+            self.assertEqual((result["sent"].status, result["sent"].attempts, result["sent"].last_error), ("Sent", 1, None))
+            self.assertIsNotNone(result["sent"].sent_at)
+            self.assertEqual((result["retry"].status, result["retry"].attempts, result["retry"].last_error), ("Pending", 2, "URLError"))
+            retry_delay = (result["retry"].next_attempt_at.replace(tzinfo=None) - before).total_seconds()
+            self.assertTrue(240 <= retry_delay <= 250, retry_delay)
+            self.assertEqual((result["failed"].status, result["failed"].attempts, result["failed"].last_error), ("Failed", 5, "RuntimeError"))
+            self.assertEqual((result["not_due"].status, result["not_due"].attempts), ("Pending", 0))
+            self.assertEqual(notification_delivery.pending_delivery_count(db), 3)
+        finally:
+            db.close()
+
+    def test_email_and_teams_transports_use_configuration_and_reject_failures(self):
+        from app import notification_delivery
+
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaisesRegex(RuntimeError, "SMTP_HOST"):
+                notification_delivery.send_email("a@example.com", "Subject", "Body")
+            with self.assertRaisesRegex(RuntimeError, "TEAMS_WEBHOOK_URL"):
+                notification_delivery.send_teams_message("Body")
+            self.assertEqual(
+                notification_delivery.notification_delivery_health(),
+                {"email_configured": False, "teams_configured": False},
+            )
+
+        smtp_env = {"SMTP_HOST": "smtp.example.com", "SMTP_FROM": "daymark@example.com", "SMTP_PORT": "2525",
+                    "SMTP_USERNAME": "mailer", "SMTP_PASSWORD": "secret"}
+        with patch.dict(os.environ, smtp_env, clear=True), patch("smtplib.SMTP") as smtp:
+            notification_delivery.send_email("a@example.com", "Subject", "Body")
+        smtp.assert_called_once_with("smtp.example.com", 2525, timeout=15)
+        client = smtp.return_value
+        client.starttls.assert_called_once_with()
+        client.login.assert_called_once_with("mailer", "secret")
+        message = client.send_message.call_args.args[0]
+        self.assertEqual((message["From"], message["To"], message["Subject"]), ("daymark@example.com", "a@example.com", "Subject"))
+        client.close.assert_called_once_with()
+
+        with patch.dict(os.environ, {**smtp_env, "SMTP_USE_SSL": "true"}, clear=True), patch("smtplib.SMTP_SSL") as smtp_ssl:
+            smtp_ssl.return_value.send_message.side_effect = smtplib.SMTPException("rejected")
+            with self.assertRaises(smtplib.SMTPException):
+                notification_delivery.send_email("a@example.com", "Subject", "Body")
+        smtp_ssl.return_value.close.assert_called_once_with()
+        smtp_ssl.return_value.starttls.assert_not_called()
+
+        for status, should_fail in ((204, False), (500, True)):
+            response = MagicMock(status=status)
+            response.__enter__.return_value = response
+            with patch.dict(os.environ, {"TEAMS_WEBHOOK_URL": "https://teams.example.com/hook"}, clear=True), patch(
+                "urllib.request.urlopen", return_value=response
+            ) as urlopen:
+                if should_fail:
+                    with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+                        notification_delivery.send_teams_message("Body")
+                else:
+                    notification_delivery.send_teams_message("Body")
+            request = urlopen.call_args.args[0]
+            self.assertEqual((request.full_url, request.get_method(), request.data), ("https://teams.example.com/hook", "POST", b'{"text": "Body"}'))
+
+    def test_overdue_tasks_escalate_to_assignees_and_managers_once_per_threshold(self):
+        admin = {"Authorization": "Bearer {}".format(self.register("escalation-admin@example.com"))}
+        worker = {"Authorization": "Bearer {}".format(self.register("escalation-worker@example.com"))}
+        team = self.client.get("/api/teams", headers=admin).json()[0]["id"]
+        worker_id = self.client.get("/api/auth/me", headers=worker).json()["id"]
+        response = self.client.post(f"/api/teams/{team}/members", headers=admin, json={"email": "escalation-worker@example.com", "role": "Standard User"})
+        self.assertEqual(response.status_code, 201, response.text)
+        overdue = date.today() - timedelta(days=8)
+        for title, status in (("Overdue report", "Open"), ("Finished report", "Completed")):
+            response = self.client.post(f"/api/tasks?team_id={team}", headers=admin, json={
+                "title": title, "status": status, "start_date": (overdue - timedelta(days=2)).isoformat(),
+                "due_date": overdue.isoformat(), "assignments": [{"user_id": worker_id, "role": "Owner"}],
+            })
+            self.assertEqual(response.status_code, 201, response.text)
+
+        from app import scheduler
+
+        with patch.object(scheduler, "deliver_pending_notifications", return_value=0) as deliver:
+            scheduler.run_notification_jobs()
+            scheduler.run_notification_jobs()
+        self.assertEqual(deliver.call_count, 2)
+        for headers in (admin, worker):
+            messages = sorted(
+                item["message"] for item in self.client.get(f"/api/notifications?team_id={team}", headers=headers).json()
+                if item["event"] == "task_overdue"
+            )
+            self.assertEqual(messages, [
+                "Overdue report has crossed the 3-day overdue escalation.",
+                "Overdue report has crossed the 7-day overdue escalation.",
+            ])
+
+    def test_access_tokens_and_password_hashes_reject_tampering_expiry_and_malformed_input(self):
+        from app import security
+
+        token, expires_at = security.create_access_token(42)
+        self.assertEqual(security.get_token_user_id(token), 42)
+        raw = bytearray(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)))
+        raw[-1] ^= 1
+        tampered = base64.urlsafe_b64encode(bytes(raw)).decode("ascii").rstrip("=")
+        forged_payload = base64.urlsafe_b64encode(b"43:" + str(expires_at).encode() + bytes(raw[-33:])).decode("ascii")
+        for invalid in (tampered, forged_payload, "not-a-token", "", "é"):
+            self.assertIsNone(security.get_token_user_id(invalid), invalid)
+        with patch("app.security.time.time", return_value=expires_at):
+            self.assertIsNone(security.get_token_user_id(token))
+
+        stored = security.hash_password("correct horse")
+        self.assertTrue(security.verify_password("correct horse", stored))
+        self.assertFalse(security.verify_password("wrong horse", stored))
+        self.assertFalse(security.verify_password("correct horse", stored.replace("pbkdf2_sha256", "md5", 1)))
+        self.assertFalse(security.verify_password("correct horse", "garbled"))
 
     def test_server_search_filters_and_user_saved_views(self):
         """Search and filter workspace tasks and keep saved views private.

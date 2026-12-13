@@ -6,17 +6,22 @@ const API_PORT = Number(process.env.E2E_API_PORT || 8100);
 const WEB_PORT = Number(process.env.E2E_WEB_PORT || 5190);
 const API_URL = `http://127.0.0.1:${API_PORT}`;
 const WEB_URL = `http://127.0.0.1:${WEB_PORT}`;
+// Set by scripts/coverage.mjs: run the API under coverage.py and keep the normal test reports untouched.
+const COVERAGE = process.env.DAYMARK_E2E_COVERAGE === "1";
+const API_COMMAND = COVERAGE
+  ? `"${pythonExecutable()}" -m coverage run --rcfile=.coveragerc --parallel-mode e2e/start_api.py --port ${API_PORT}`
+  : `"${pythonExecutable()}" e2e/start_api.py --port ${API_PORT}`;
 
 export default defineConfig({
   testDir: "./e2e/tests",
-  outputDir: "./test-results",
+  outputDir: COVERAGE ? "./coverage/e2e/test-results" : "./test-results",
   timeout: 60_000,
   expect: { timeout: 10_000 },
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   forbidOnly: Boolean(process.env.CI),
-  reporter: [
+  reporter: COVERAGE ? [["dot"]] : [
     ["list"],
     ["html", { open: "never", outputFolder: "playwright-report" }],
     [
@@ -53,11 +58,13 @@ export default defineConfig({
   webServer: [
     {
       name: "api",
-      command: `"${pythonExecutable()}" e2e/start_api.py --port ${API_PORT}`,
+      command: API_COMMAND,
       url: `${API_URL}/api/health`,
       timeout: 180_000,
       reuseExistingServer: false,
       stdout: "pipe",
+      // coverage.py writes its data file when the server exits cleanly.
+      ...(COVERAGE ? { gracefulShutdown: { signal: "SIGINT", timeout: 15_000 } } : {}),
     },
     {
       name: "web",

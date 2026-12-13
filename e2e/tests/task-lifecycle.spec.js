@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../support/coverage.js";
 import * as allure from "allure-js-commons";
 import {
   DEMO_ADMIN,

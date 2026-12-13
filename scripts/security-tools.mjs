@@ -3,9 +3,26 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
+// Commands are started by absolute path from fixed install locations rather than looked up through PATH, so a
+// writable directory early in PATH cannot substitute another program (Sonar javascript:S4036).
+// DAYMARK_DOCKER may name a Docker CLI in a non-standard location.
+export function dockerExecutable({ platform = process.platform, env = process.env, exists = existsSync } = {}) {
+  if (env.DAYMARK_DOCKER) return env.DAYMARK_DOCKER;
+  const candidates = platform === "win32"
+    ? [path.win32.join(env.ProgramFiles || "C:\\Program Files", "Docker", "Docker", "resources", "bin", "docker.exe")]
+    : platform === "darwin"
+      ? ["/usr/local/bin/docker", "/opt/homebrew/bin/docker", "/Applications/Docker.app/Contents/Resources/bin/docker"]
+      : ["/usr/bin/docker", "/usr/local/bin/docker"];
+  return candidates.find((candidate) => exists(candidate)) ?? candidates[0];
+}
+
+export function windowsSystemExecutable(name, env = process.env) {
+  return path.win32.join(env.SystemRoot || "C:\\Windows", "System32", `${name}.exe`);
+}
+
 export async function dockerAvailability(platform = process.platform) {
   return new Promise((resolve) => {
-    const child = spawn("docker", ["info", "--format", "{{.OSType}}"], { timeout: 3000, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(dockerExecutable({ platform }), ["info", "--format", "{{.OSType}}"], { timeout: 3000, stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.on("data", (data) => { output += data; });
     child.once("error", (error) => resolve({

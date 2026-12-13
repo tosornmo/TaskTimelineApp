@@ -39,3 +39,14 @@ test("waits for the passive queue and rejects invalid or stuck queues", async ()
   await assert.rejects(waitForPassiveScan(async () => "not a number"), /invalid passive scan queue/);
   await assert.rejects(waitForPassiveScan(async () => "1", { timeout: 1, interval: 1 }), /did not finish/);
 });
+
+test("security tools start Docker and taskkill from fixed locations instead of PATH", async () => {
+  const { dockerExecutable, windowsSystemExecutable } = await import("../security-tools.mjs");
+  const exists = (file) => file === "/opt/homebrew/bin/docker";
+  assert.equal(dockerExecutable({ platform: "darwin", env: {}, exists }), "/opt/homebrew/bin/docker");
+  assert.equal(dockerExecutable({ platform: "linux", env: {}, exists: () => false }), "/usr/bin/docker");
+  assert.equal(dockerExecutable({ platform: "win32", env: { ProgramFiles: "D:\\Apps" }, exists: () => true }),
+    "D:\\Apps\\Docker\\Docker\\resources\\bin\\docker.exe");
+  assert.equal(dockerExecutable({ platform: "darwin", env: { DAYMARK_DOCKER: "/opt/colima/bin/docker" }, exists }), "/opt/colima/bin/docker");
+  assert.equal(windowsSystemExecutable("taskkill", {}), "C:\\Windows\\System32\\taskkill.exe");
+});

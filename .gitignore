@@ -21,3 +21,4 @@ allure-history.jsonl
 .daymark-control/
 security-results/
 performance-results/
+coverage/

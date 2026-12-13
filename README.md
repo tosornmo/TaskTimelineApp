@@ -382,7 +382,7 @@ $env:E2E_API_PORT = "8200"; $env:E2E_WEB_PORT = "5290"; npm run test:all   # Win
 
 ### Local static and passive security scans
 
-These are separate from `npm run test:all` and Allure. Install and start Docker Desktop (or Docker Engine with Compose); the first run downloads several large images. SonarQube requires at least 4 GB of available Docker memory. On Apple Silicon the scanner image may run under AMD64 emulation.
+These are separate from `npm run test:all` and Allure. Install and start Docker Desktop (or Docker Engine with Compose); the first run downloads several large images. For safety the scripts run the Docker CLI from its standard install location (`/usr/local/bin`, `/opt/homebrew/bin` or Docker.app on macOS, `/usr/bin` or `/usr/local/bin` on Linux, `Program Files\Docker` on Windows) rather than searching `PATH`; set `DAYMARK_DOCKER` to the full path of the `docker` executable if yours is elsewhere (for example Colima). SonarQube requires at least 4 GB of available Docker memory. On Apple Silicon the scanner image may run under AMD64 emulation.
 
 #### SonarQube Community Build
 
@@ -403,7 +403,7 @@ These are separate from `npm run test:all` and Allure. Install and start Docker 
    npm run sonar:scan
    ```
 
-Review findings and quality gates in the SonarQube dashboard. The scan covers application code and tests, but does not yet import coverage. Community Build analyzes the main branch, not individual pull requests. The server and scanner communicate locally; SonarQube telemetry and its update center are disabled. The database is on Docker's internal network, and the dashboard is published only on localhost.
+Review findings and quality gates in the SonarQube dashboard. The scan covers application code and tests. Before scanning, `npm run sonar:scan` regenerates coverage by running the frontend/script unit tests (Node's built-in coverage, LCOV) and the backend API tests (coverage.py, Cobertura XML) into the gitignored `coverage/` folder; failing tests stop the scan rather than uploading misleading coverage. It then runs the Playwright E2E suite with `DAYMARK_E2E_COVERAGE=1`: Chromium V8 coverage of the React UI is source-mapped to `frontend/src` (`coverage/e2e/lcov.info`, via `e2e/support/coverage.js`), and the E2E API runs under coverage.py so its data is combined with the API tests. Normal `npm run test:e2e` runs are unaffected; E2E specs import `test`/`expect` from `e2e/support/coverage.js`. Run `npm run test:coverage` to produce the reports alone (about 3 minutes), or `node scripts/coverage.mjs --unit-only` to skip the browser suite. Report paths are repository-relative because the scanner runs in Docker. `e2e/**` and `security/**` are test tooling, and the orchestration scripts that drive Docker, browsers or whole suites (`performance-tests`, `zap-scan`, `sonar-scan`, `run-all-tests`, `coverage`) are verified by running them, so they are excluded from coverage; their pure logic lives in unit-tested modules. Install `coverage` with `pip install -r backend/requirements-dev.txt`. Community Build analyzes the main branch, not individual pull requests. The server and scanner communicate locally; SonarQube telemetry and its update center are disabled. The database is on Docker's internal network, and the dashboard is published only on localhost.
 
 If your local instance was initialized with generated credentials, they are in the gitignored `.daymark-control/sonar-db-password` and `.daymark-control/sonar-admin-password` files. In macOS/Linux, load the saved database password with `export SONAR_DB_PASSWORD="$(< .daymark-control/sonar-db-password)"`; the admin password file applies until you change that password.
 
@@ -426,6 +426,12 @@ npm run security:zap
 ```
 
 The command starts a temporary ZAP container in safe mode with its calls home disabled and visits Overview, Tasks, Board and Reports with a demo account through its proxy. It uses a uniquely named, freshly seeded SQLite database, not the development or E2E database. It verifies that ZAP observed successful login and authenticated task traffic, waits for passive scanning, writes HTML and JSON reports under `security-results/zap/<run-id>/`, and stops the container and removes the temporary database. It does not spider or run active attacks. Alerts are report-only; infrastructure, authentication and scan failures cause a non-zero exit.
+
+The scan targets a temporary production build served by `vite preview`, so it evaluates the bundle and headers that ship rather than the Vite dev server; the build directory is deleted afterwards. The walkthrough fails if the browser reports any Content-Security-Policy violation.
+
+#### Security headers
+
+`security/headers.js` defines the frontend headers used by Vite: `Content-Security-Policy`, `X-Content-Type-Options: nosniff` and `Referrer-Policy`. `vite preview` uses the strict production policy (`'self'` only, no inline scripts or styles, `frame-ancestors 'none'` against clickjacking). The dev server additionally allows inline scripts and styles, required by React Refresh and Vite's CSS injection. The API adds `nosniff` to every response and `default-src 'none'; frame-ancestors 'none'` to all except `/docs` and `/redoc`, which load Swagger UI/ReDoc from a CDN. When deploying elsewhere, configure the web server, CDN or load balancer to send `productionHeaders` with `index.html` and the built assets.
 
 Ports 8098, 8101 and 5191 must be free. Vite binds to all network interfaces on port 5191 so the container can reach it; run this only on a trusted local network. The ZAP API/proxy port is bound to localhost and protected by a temporary API key. Reports and Playwright failure output can contain demo data or request evidence: they are gitignored and should be reviewed before sharing. A successful passive scan is not a comprehensive security audit.
 

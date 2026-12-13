@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { expect, test as base } from "@playwright/test";
+import { expect, test as base } from "../support/coverage.js";
 import * as allure from "allure-js-commons";
 import { attachScreenshot, isoDate, recordTransition, storedSession, WORKSPACE } from "../support/daymark.js";
 import { projectsDialog, projectsPage, shell, taskDialog, workspaceDialog } from "../support/objects.js";

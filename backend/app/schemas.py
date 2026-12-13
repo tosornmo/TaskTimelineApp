@@ -364,15 +364,15 @@ class TaskResponse(BaseModel):
     start_date: date
     due_date: date
     priority: str
-    responsible_person: Optional[str]
-    category: Optional[str]
-    project: Optional[str]
+    responsible_person: Optional[str] = None
+    category: Optional[str] = None
+    project: Optional[str] = None
     project_id: Optional[int] = None
     project_program: Optional[str] = None
     department_id: Optional[int] = None
     department: Optional[str] = None
     task_type: str = "Task"
-    risk_level: Optional[str]
+    risk_level: Optional[str] = None
     risk_category: Optional[str] = None
     risk_impact: Optional[str] = None
     risk_probability: Optional[str] = None
@@ -435,10 +435,10 @@ class SavedTaskFilterResponse(BaseModel):
 class NotificationResponse(BaseModel):
     id: int
     team_id: int
-    task_id: Optional[int]
+    task_id: Optional[int] = None
     event: str
     message: str
-    read_at: Optional[datetime]
+    read_at: Optional[datetime] = None
     created_at: datetime
 
     class Config:
@@ -497,15 +497,15 @@ class ProjectCreate(BaseModel):
 class ProjectResponse(BaseModel):
     id: int
     team_id: int
-    department_id: Optional[int]
+    department_id: Optional[int] = None
     department: Optional[str] = None
     name: str
-    program: Optional[str]
-    risk_level: Optional[str]
-    risk_impact: Optional[str]
-    risk_probability: Optional[str]
+    program: Optional[str] = None
+    risk_level: Optional[str] = None
+    risk_impact: Optional[str] = None
+    risk_probability: Optional[str] = None
     mitigation_plan: str
-    risk_owner_id: Optional[int]
+    risk_owner_id: Optional[int] = None
     risk_owner: Optional[str] = None
 
 
@@ -599,23 +599,23 @@ class TaskClosureApprovalResponse(BaseModel):
     task_id: int
     status: str
     requested_by: str
-    decided_by: Optional[str]
+    decided_by: Optional[str] = None
     request_note: str
     decision_note: str
     requested_at: datetime
-    decided_at: Optional[datetime]
+    decided_at: Optional[datetime] = None
 
 
 class AuditEventResponse(BaseModel):
     id: int
-    team_id: Optional[int]
-    actor_user_id: Optional[int]
-    actor: Optional[str]
+    team_id: Optional[int] = None
+    actor_user_id: Optional[int] = None
+    actor: Optional[str] = None
     event_type: str
     entity_type: str
-    entity_id: Optional[int]
+    entity_id: Optional[int] = None
     details: Dict[str, object]
-    remote_address: Optional[str]
+    remote_address: Optional[str] = None
     created_at: datetime
 
 
@@ -680,17 +680,17 @@ class ReportTask(BaseModel):
     title: str
     status: str
     priority: str
-    owner: Optional[str]
+    owner: Optional[str] = None
     assigned_to: List[str]
-    responsible_person: Optional[str]
-    category: Optional[str]
-    project: Optional[str]
+    responsible_person: Optional[str] = None
+    category: Optional[str] = None
+    project: Optional[str] = None
     department: Optional[str] = None
     program: Optional[str] = None
     estimated_effort_hours: Optional[float] = None
     remaining_effort_hours: Optional[float] = None
     actual_effort_hours: float = 0
-    risk_level: Optional[str]
+    risk_level: Optional[str] = None
     risk_category: Optional[str] = None
     risk_impact: Optional[str] = None
     risk_probability: Optional[str] = None
@@ -726,12 +726,12 @@ class ReportWorkload(BaseModel):
 class ReportProjectRisk(BaseModel):
     project_id: int
     project: str
-    program: Optional[str]
-    department: Optional[str]
-    risk_level: Optional[str]
-    risk_impact: Optional[str]
-    risk_probability: Optional[str]
-    risk_owner: Optional[str]
+    program: Optional[str] = None
+    department: Optional[str] = None
+    risk_level: Optional[str] = None
+    risk_impact: Optional[str] = None
+    risk_probability: Optional[str] = None
+    risk_owner: Optional[str] = None
     mitigation_plan: str
 
 

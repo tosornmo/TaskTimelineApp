@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test } from "../support/coverage.js";
 import * as allure from "allure-js-commons";
 import { isoDate, storedSession, waitForValue, WORKSPACE } from "../support/daymark.js";
 import { board, overview, projectsDialog, projectsPage, reports, shell, taskDialog, taskRow, tasks } from "../support/objects.js";

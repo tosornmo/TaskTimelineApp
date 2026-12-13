@@ -16,8 +16,8 @@ function writeResult(data, status) {
   const cause = error?.cause ?? error;
   const result = {
     uuid: randomUUID(),
-    historyId: createHash("md5").update(fullName).digest("hex"),
-    testCaseId: createHash("md5").update(fullName).digest("hex"),
+    historyId: createHash("sha256").update(fullName).digest("hex"),
+    testCaseId: createHash("sha256").update(fullName).digest("hex"),
     name: data.name,
     fullName,
     status,

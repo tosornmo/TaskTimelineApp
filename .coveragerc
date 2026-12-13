@@ -1,0 +1,5 @@
+[run]
+include = backend/app/*
+relative_files = True
+data_file = coverage/.coverage
+branch = True

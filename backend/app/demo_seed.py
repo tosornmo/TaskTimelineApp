@@ -2,7 +2,7 @@
 
 import json
 import random
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from . import models
@@ -342,7 +342,7 @@ class _Seeder:
             start = created.date() + timedelta(days=rng.randint(0, 6))
             due = start + timedelta(days=duration)
             delay = rng.randint(1, 18) if rng.random() < 0.32 else -rng.randint(0, max(0, duration // 3))
-            completed = datetime.combine(due + timedelta(days=delay), datetime.min.time())
+            completed = datetime.combine(due + timedelta(days=delay), datetime.min.time(), tzinfo=timezone.utc)
             completed = min(_work_time(rng, completed), self.now - timedelta(days=rng.uniform(1, 6)))
             completed = max(completed, created + timedelta(hours=6))
             status = "Closed" if rng.random() < 0.62 else "Completed"
@@ -362,7 +362,7 @@ class _Seeder:
             offset = rng.randint(5, 60)
         due = self.today + timedelta(days=offset)
         start = due - timedelta(days=duration)
-        created = datetime.combine(start, datetime.min.time()) - timedelta(days=rng.uniform(0, 12))
+        created = datetime.combine(start, datetime.min.time(), tzinfo=timezone.utc) - timedelta(days=rng.uniform(0, 12))
         created = max(created, self.now - timedelta(days=120))
         created = min(created, self.now - timedelta(hours=rng.uniform(2, 72)))
         if start < created.date():
@@ -672,7 +672,7 @@ class _Seeder:
         for threshold in (3, 7):
             if days_overdue < threshold:
                 continue
-            at = datetime.combine(task.due_date + timedelta(days=threshold), datetime.min.time()) + timedelta(hours=6)
+            at = datetime.combine(task.due_date + timedelta(days=threshold), datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=6)
             for user_id in recipients:
                 self.notify(task.team_id, user_id, task.id, "task_overdue",
                             "{} has crossed the {}-day overdue escalation.".format(task.title, threshold),
@@ -974,7 +974,11 @@ def seed_demo_data(db, task_count=1000, seed=20261206, member_email=None, now=No
         member = db.query(models.User).filter(models.User.email == member_email.strip().lower()).first()
         if member is None:
             raise ValueError("No user with email {} exists. Register first or omit --member-email.".format(member_email))
-    seeder = _Seeder(db, random.Random(seed), now or datetime.utcnow().replace(microsecond=0), task_count, member)
+    if now is None:
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    seeder = _Seeder(db, random.Random(seed), now, task_count, member)
     seeder.create_users()
     seeder.create_workspaces()
     seeder.create_tasks()

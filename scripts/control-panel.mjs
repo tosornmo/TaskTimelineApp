@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pythonExecutable } from "./python.mjs";
-import { dockerAvailability, sonarEnvironment, sonarRequest } from "./security-tools.mjs";
+import { dockerAvailability, dockerExecutable, sonarEnvironment, sonarRequest, windowsSystemExecutable } from "./security-tools.mjs";
 import { performanceOptions } from "./performance-metrics.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -30,8 +30,8 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     tests: { command: process.execPath, args: ["scripts/run-all-tests.mjs"] },
   };
   const securityDefinitions = {
-    "sonar-start": { command: "docker", args: ["compose", "-f", "compose.sonar.yml", "up", "-d", "sonarqube"] },
-    "sonar-stop": { command: "docker", args: ["compose", "-f", "compose.sonar.yml", "stop"] },
+    "sonar-start": { command: dockerExecutable(), args: ["compose", "-f", "compose.sonar.yml", "up", "-d", "sonarqube"] },
+    "sonar-stop": { command: dockerExecutable(), args: ["compose", "-f", "compose.sonar.yml", "stop"] },
     "sonar-scan": { command: process.execPath, args: ["scripts/sonar-scan.mjs"] },
     zap: { command: process.execPath, args: ["scripts/zap-scan.mjs"] },
   };
@@ -106,7 +106,7 @@ export function createControlPanel({ root = ROOT, commands, port = 5400, securit
     record.stopping = true;
     if (process.platform === "win32") {
       await new Promise((resolve, reject) => {
-        const killer = spawn("taskkill", ["/PID", String(record.pid), "/T", "/F"]);
+        const killer = spawn(windowsSystemExecutable("taskkill"), ["/PID", String(record.pid), "/T", "/F"]);
         killer.on("error", reject);
         killer.on("close", (code) => code === 0 ? resolve() : reject(new Error(`Unable to stop ${name}: taskkill exited ${code}`)));
       });

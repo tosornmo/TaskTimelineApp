@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { expect, test as setup } from "@playwright/test";
+import { expect, test as setup } from "../support/coverage.js";
 import * as allure from "allure-js-commons";
 import { AUTH_FILE, DEMO_ADMIN, recordTransition, WORKSPACE } from "../support/daymark.js";
 import { auth, shell } from "../support/objects.js";

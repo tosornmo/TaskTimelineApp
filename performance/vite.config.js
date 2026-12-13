@@ -3,7 +3,7 @@ import config from "../vite.config.js";
 
 export default defineConfig({
   ...config,
-  preview: { proxy: { "/api": "http://127.0.0.1:8102" } },
+  preview: { ...config.preview, proxy: { "/api": "http://127.0.0.1:8102" } },
   plugins: [
     ...config.plugins,
     {

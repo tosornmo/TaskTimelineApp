@@ -3,6 +3,10 @@ import { DEMO_ADMIN, WORKSPACE } from "../../e2e/support/daymark.js";
 import { auth, board, overview, reports, shell, tasks } from "../../e2e/support/objects.js";
 
 test("visit authenticated workspace pages through the passive proxy", async ({ page }) => {
+  const violations = [];
+  page.on("console", (message) => {
+    if (message.type() === "error" && message.text().includes("Content Security Policy")) violations.push(message.text());
+  });
   await page.route("**/*", (route) =>
     new URL(route.request().url()).origin === "http://host.docker.internal:5191"
       ? route.continue()
@@ -35,4 +39,5 @@ test("visit authenticated workspace pages through the passive proxy", async ({ p
   await expect(board(page).grpWhose).toBeVisible();
   await app.lnkReports.click();
   await expect(reports(page).sec).toBeVisible();
+  expect(violations, "The production Content-Security-Policy must not block the app").toEqual([]);
 });

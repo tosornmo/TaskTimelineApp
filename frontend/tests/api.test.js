@@ -147,3 +147,69 @@ test("planning requests preserve dates, money precision, filters and correction 
   assert.equal(correction[1].method, "PATCH");
   assert.deepEqual(JSON.parse(correction[1].body), { hours: 2, work_date: "2099-01-01", note: "Correction" });
 });
+
+test("every API helper calls its documented endpoint with the expected method and JSON body", async (t) => {
+  browser(t, { "daymark-token": "test-token" });
+  const fetch = t.mock.method(globalThis, "fetch", async () => jsonResponse({ ok: true }));
+  const body = { name: "R&D" };
+  const cases = [
+    [() => api.register(body), "POST", "/api/auth/register", body],
+    [() => api.me(), "GET", "/api/auth/me"],
+    [() => api.teams(), "GET", "/api/teams"],
+    [() => api.createTeam(body), "POST", "/api/teams", body],
+    [() => api.teamMembers(3), "GET", "/api/teams/3/members"],
+    [() => api.teamHistory(3), "GET", "/api/teams/3/history"],
+    [() => api.departments(3), "GET", "/api/teams/3/departments"],
+    [() => api.createDepartment(3, body), "POST", "/api/teams/3/departments", body],
+    [() => api.renameDepartment(5, body), "PATCH", "/api/departments/5", body],
+    [() => api.deleteDepartment(5), "DELETE", "/api/departments/5"],
+    [() => api.projects(3), "GET", "/api/teams/3/projects"],
+    [() => api.createProject(3, body), "POST", "/api/teams/3/projects", body],
+    [() => api.updateProject(9, body), "PATCH", "/api/projects/9", body],
+    [() => api.deleteProject(9), "DELETE", "/api/projects/9"],
+    [() => api.teamCapacity(3), "GET", "/api/teams/3/capacity"],
+    [() => api.updateMemberCapacity(3, 7, body), "PUT", "/api/teams/3/members/7/capacity", body],
+    [() => api.teamAudit(3), "GET", "/api/teams/3/audit?limit=100"],
+    [() => api.teamAudit(3, 25), "GET", "/api/teams/3/audit?limit=25"],
+    [() => api.addTeamMember(3, body), "POST", "/api/teams/3/members", body],
+    [() => api.updateTeamMember(3, 7, body), "PATCH", "/api/teams/3/members/7", body],
+    [() => api.removeTeamMember(3, 7), "DELETE", "/api/teams/3/members/7"],
+    [() => api.tasks(3, { status: "Open", q: "" }), "GET", "/api/tasks?team_id=3&status=Open"],
+    [() => api.tasks(3), "GET", "/api/tasks?team_id=3"],
+    [() => api.taskSummary(3, { assignee_id: 7 }), "GET", "/api/tasks/summary?team_id=3&assignee_id=7"],
+    [() => api.task(11), "GET", "/api/tasks/11"],
+    [() => api.teamActivity(3), "GET", "/api/teams/3/activity?limit=20"],
+    [() => api.report("3 & 4"), "GET", "/api/reports?team_id=3%20%26%204"],
+    [() => api.configuration(3), "GET", "/api/teams/3/configuration"],
+    [() => api.updateConfiguration(3, body), "PUT", "/api/teams/3/configuration", body],
+    [() => api.savedFilters(3), "GET", "/api/teams/3/saved-filters"],
+    [() => api.createSavedFilter(3, body), "POST", "/api/teams/3/saved-filters", body],
+    [() => api.deleteSavedFilter(3, 8), "DELETE", "/api/teams/3/saved-filters/8"],
+    [() => api.notifications(3), "GET", "/api/notifications?team_id=3"],
+    [() => api.notificationHealth(3), "GET", "/api/teams/3/notification-health"],
+    [() => api.markNotificationRead(12), "PATCH", "/api/notifications/12/read"],
+    [() => api.markAllNotificationsRead(3), "PATCH", "/api/notifications/read-all?team_id=3"],
+    [() => api.createTask(3, body), "POST", "/api/tasks?team_id=3", body],
+    [() => api.taskDependencies(11), "GET", "/api/tasks/11/dependencies"],
+    [() => api.taskDependencyChain(11), "GET", "/api/tasks/11/dependency-chain"],
+    [() => api.addTaskDependency(11, body), "POST", "/api/tasks/11/dependencies", body],
+    [() => api.removeTaskDependency(11, 4), "DELETE", "/api/tasks/11/dependencies/4"],
+    [() => api.taskHistory(11), "GET", "/api/tasks/11/history"],
+    [() => api.taskEffort(11), "GET", "/api/tasks/11/effort"],
+    [() => api.addTaskEffort(11, body), "POST", "/api/tasks/11/effort", body],
+    [() => api.closureApprovals(11), "GET", "/api/tasks/11/closure-approvals"],
+    [() => api.requestClosureApproval(11, body), "POST", "/api/tasks/11/closure-approvals", body],
+    [() => api.decideClosureApproval(11, 2, body), "POST", "/api/tasks/11/closure-approvals/2", body],
+    [() => api.addTaskComment(11, "Looks good"), "POST", "/api/tasks/11/comments", { comment: "Looks good" }],
+  ];
+
+  for (const [call, method, path, payload] of cases) {
+    assert.deepEqual(await call(), { ok: true }, path);
+    const [url, options] = fetch.mock.calls.at(-1).arguments;
+    assert.equal(url, path);
+    assert.equal(options.method ?? "GET", method, path);
+    assert.equal(options.headers.Authorization, "Bearer test-token", path);
+    assert.deepEqual(options.body === undefined ? undefined : JSON.parse(options.body), payload, path);
+  }
+  assert.equal(fetch.mock.callCount(), cases.length);
+});

@@ -116,7 +116,7 @@ export async function writePerformanceAllure(result, directory, { history = [res
   };
   const write = (name, status, details = {}) => {
     const fullName = `performance#${name}`;
-    const id = createHash("md5").update(fullName).digest("hex");
+    const id = createHash("sha256").update(fullName).digest("hex");
     const record = {
       uuid: `${result.id}-${id}`, historyId: id, testCaseId: id, fullName, name, status, stage: "finished",
       labels: [{ name: "epic", value: "Performance" }, { name: "layer", value: "e2e" }, { name: "tag", value: "performance" },

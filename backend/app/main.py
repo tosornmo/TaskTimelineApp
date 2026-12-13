@@ -2,7 +2,7 @@ import json
 import logging
 import os
 from collections import defaultdict, deque
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response, status
@@ -129,6 +129,18 @@ app.add_middleware(
     allow_headers=["Authorization", "Content-Type"],
     expose_headers=["X-Total-Count"],
 )
+
+API_DOCUMENTATION_PATHS = ("/docs", "/redoc")
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    # Swagger UI and ReDoc load their assets from a CDN; all other API responses are data only.
+    if not request.url.path.startswith(API_DOCUMENTATION_PATHS):
+        response.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+    return response
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -474,7 +486,7 @@ def create_notification(
             team_id,
             task_id or 0,
             event,
-            int(datetime.utcnow().timestamp()) // 10,
+            int(datetime.now(timezone.utc).timestamp()) // 10,
         )
         if not db.query(models.NotificationDelivery.id).filter(
             models.NotificationDelivery.dedupe_key == teams_dedupe_key
@@ -1679,7 +1691,7 @@ def mark_notification_read(
         raise HTTPException(status_code=404, detail="Notification not found.")
     require_team_membership(db, notification.team_id, user.id)
     if notification.read_at is None:
-        notification.read_at = datetime.utcnow()
+        notification.read_at = datetime.now(timezone.utc)
         db.commit()
     return Response(status_code=204)
 
@@ -1700,7 +1712,7 @@ def mark_all_notifications_read(
             models.Notification.read_at.is_(None),
         )
         .update(
-            {models.Notification.read_at: datetime.utcnow()},
+            {models.Notification.read_at: datetime.now(timezone.utc)},
             synchronize_session=False,
         )
     )
@@ -2736,7 +2748,7 @@ def get_task_management_report(
     return {
         "team_id": team.id,
         "team_name": team.name,
-        "generated_at": datetime.utcnow(),
+        "generated_at": datetime.now(timezone.utc),
         "summary": summary,
         "by_status": counts_for(
             [task.status for task in tasks], configuration["lookups"]["statuses"]
@@ -3167,7 +3179,7 @@ def decide_closure_approval(
     approval.status = "Approved" if payload.approved else "Rejected"
     approval.decided_by_id = user.id
     approval.decision_note = payload.decision_note
-    approval.decided_at = datetime.utcnow()
+    approval.decided_at = datetime.now(timezone.utc)
     if payload.approved:
         configuration = team_configuration(db, task.team_id)
         if "Closed" not in allowed_statuses(

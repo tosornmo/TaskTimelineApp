@@ -4,7 +4,7 @@ import os
 import smtplib
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 from sqlalchemy import or_
@@ -30,12 +30,13 @@ def send_email(recipient, subject, body):
     message["Subject"] = subject
     message.set_content(body)
 
-    if os.getenv("SMTP_USE_SSL", "").lower() == "true":
+    use_ssl = os.getenv("SMTP_USE_SSL", "").lower() == "true"
+    if use_ssl:
         client = smtplib.SMTP_SSL(host, port, timeout=15)
     else:
         client = smtplib.SMTP(host, port, timeout=15)
     try:
-        if not isinstance(client, smtplib.SMTP_SSL) and os.getenv(
+        if not use_ssl and os.getenv(
             "SMTP_STARTTLS", "true"
         ).lower() == "true":
             client.starttls()
@@ -88,7 +89,7 @@ def deliver_pending_notifications(batch_size=100):
                 else:
                     raise RuntimeError("Unsupported notification channel.")
                 delivery.status = "Sent"
-                delivery.sent_at = datetime.utcnow()
+                delivery.sent_at = datetime.now(timezone.utc)
                 delivery.last_error = None
             except (OSError, RuntimeError, smtplib.SMTPException, urllib.error.URLError) as error:
                 delivery.last_error = type(error).__name__
@@ -101,7 +102,7 @@ def deliver_pending_notifications(batch_size=100):
                     )
                 else:
                     delay_seconds = min(3600, 60 * (2 ** delivery.attempts))
-                    delivery.next_attempt_at = datetime.utcnow() + timedelta(
+                    delivery.next_attempt_at = datetime.now(timezone.utc) + timedelta(
                         seconds=delay_seconds
                     )
                     logger.warning(

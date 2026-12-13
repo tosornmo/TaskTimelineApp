@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
@@ -8,6 +9,7 @@ const database = process.env.ZAP_DATABASE_NAME;
 if (!/^daymark-zap-[0-9a-f]{32}\.db$/.test(database || "")) {
   throw new Error("Run this configuration through npm run security:zap.");
 }
+const zapBuildDirectory = path.join(os.tmpdir(), database.replace(/\.db$/, "-dist"));
 
 export default defineConfig({
   testDir: "./tests",
@@ -37,10 +39,11 @@ export default defineConfig({
     {
       name: "security-web",
       cwd: root,
-      command: "npx vite --host 0.0.0.0 --port 5191 --strictPort --bypass-lock",
+      // Scan the production bundle and headers that ship, not the Vite dev server.
+      command: `npx vite build --outDir "${zapBuildDirectory}" --emptyOutDir && npx vite preview --outDir "${zapBuildDirectory}" --host 0.0.0.0 --port 5191 --strictPort`,
       url: "http://127.0.0.1:5191",
       reuseExistingServer: false,
-      timeout: 60_000,
+      timeout: 180_000,
       env: {
         DAYMARK_API_URL: "http://127.0.0.1:8101",
         __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: "host.docker.internal",

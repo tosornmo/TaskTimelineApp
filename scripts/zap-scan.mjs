@@ -2,10 +2,11 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { dockerAvailability } from "./security-tools.mjs";
+import { dockerAvailability, dockerExecutable } from "./security-tools.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const target = "http://host.docker.internal:5191";
@@ -15,7 +16,7 @@ function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd: root, stdio: "inherit", ...options });
     child.once("error", (error) => {
-      if (command === "docker" && error.code === "ENOENT") {
+      if (command === dockerExecutable() && error.code === "ENOENT") {
         reject(new Error("Docker was not found. Install and start Docker Desktop or Docker Engine."));
       } else {
         reject(error);
@@ -23,7 +24,7 @@ function run(command, args, options = {}) {
     });
     child.once("exit", (code, signal) => {
       if (code === 0) resolve();
-      else reject(new Error(`${command} failed (${signal ? `signal ${signal}` : `exit ${code}`})`));
+      else reject(new Error(`${path.basename(command)} failed (${signal ? `signal ${signal}` : `exit ${code}`})`));
     });
   });
 }
@@ -127,7 +128,7 @@ async function main() {
       "-config", "api.addrs.addr.name=.*", "-config", "api.addrs.addr.regex=true",
       "-config", `api.key=${key}`,
     );
-    await run("docker", args, { signal: abort.signal });
+    await run(dockerExecutable(), args, { signal: abort.signal });
     started = true;
     const request = zapApi(key);
     await waitForZap(request, abort.signal);
@@ -167,11 +168,12 @@ async function main() {
     process.removeListener("SIGINT", interrupt);
     process.removeListener("SIGTERM", interrupt);
     try {
-      if (started) await run("docker", ["stop", "--timeout", "10", container]);
+      if (started) await run(dockerExecutable(), ["stop", "--timeout", "10", container]);
     } finally {
       for (const suffix of ["", "-journal", "-wal", "-shm"]) {
         await rm(path.join(root, "e2e", ".data", database + suffix), { force: true });
       }
+      await rm(path.join(os.tmpdir(), database.replace(/\.db$/, "-dist")), { recursive: true, force: true });
     }
     await writeFile(path.join(summary.reportDir, "summary.json"), JSON.stringify({
       state: summary.state, startedAt: summary.startedAt, finishedAt: new Date().toISOString(),
