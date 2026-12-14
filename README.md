@@ -394,7 +394,7 @@ These are separate from `npm run test:all` and Allure. Install and start Docker 
    npm run sonar:up
    ```
 
-2. Open http://127.0.0.1:9000 when the server is ready. Sign in with the initial `admin` / `admin` account and change its password. Create a local project with key `task-timeline-app` and generate a project analysis token.
+2. Open http://127.0.0.1:9001 when the server is ready. Sign in with the initial `admin` / `admin` account and change its password. Create a local project with key `task-timeline-app` and generate a project analysis token.
 3. Enter the token without putting it in shell history and run the scanner:
 
    ```bash

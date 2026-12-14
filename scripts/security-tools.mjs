@@ -49,7 +49,7 @@ export function sonarEnvironment(root, { create = false } = {}) {
 }
 
 export async function sonarRequest(endpoint, { credentials, data } = {}) {
-  const response = await fetch(`http://127.0.0.1:9000${endpoint}`, {
+  const response = await fetch(`http://127.0.0.1:9001${endpoint}`, {
     method: data ? "POST" : "GET",
     headers: {
       ...(credentials ? { Authorization: `Basic ${Buffer.from(credentials).toString("base64")}` } : {}),

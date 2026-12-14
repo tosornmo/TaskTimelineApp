@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { createControlPanel } from "../control-panel.mjs";
+import { sonarRequest } from "../security-tools.mjs";
 
 async function fixture(t, overrides = {}, options = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "daymark-control-"));
@@ -243,6 +244,12 @@ test("Docker becoming ready enables Windows scans and retains failed scan status
 });
 
 test("Mac dashboard starts and stops SonarQube explicitly and reads persisted reports", async (t) => {
+  const originalPassword = process.env.SONAR_DB_PASSWORD;
+  delete process.env.SONAR_DB_PASSWORD;
+  t.after(() => {
+    if (originalPassword === undefined) delete process.env.SONAR_DB_PASSWORD;
+    else process.env.SONAR_DB_PASSWORD = originalPassword;
+  });
   const success = { command: process.execPath, args: ["-e", "console.log('Security operation complete')"] };
   const { panel, root, url } = await fixture(t, {
     "sonar-start": success, "sonar-stop": success, "sonar-scan": success, zap: success,
@@ -269,6 +276,13 @@ test("Mac dashboard starts and stops SonarQube explicitly and reads persisted re
   assert.match(report.headers.get("content-security-policy"), /^sandbox;/);
   assert.equal((await fetch(`${url}/security-reports/zap/${id}/../../.daymark-control/sonar-db-password`)).status, 403);
   assert.equal((await fetch(`${url}/security-reports/zap/${id}/summary.json`)).status, 403);
+});
+
+test("SonarQube requests use the local published port", async (t) => {
+  const fetchMock = t.mock.method(globalThis, "fetch", async () =>
+    new Response(JSON.stringify({ status: "UP" }), { status: 200 }));
+  assert.deepEqual(await sonarRequest("/api/system/status"), { status: "UP" });
+  assert.equal(fetchMock.mock.calls[0].arguments[0], "http://127.0.0.1:9001/api/system/status");
 });
 
 test("security run failure and unfinished runs survive dashboard restarts", async (t) => {
